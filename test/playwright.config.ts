@@ -9,6 +9,17 @@ import path from "path"
 //   npm run test:e2e -- --project Chromium # Only run on Chromium
 //   npm run test:e2e -- --grep login       # Run tests matching "login"
 //   PWDEBUG=1 npm run test:e2e             # Run Playwright inspector
+
+// Safari on an iPad identifies itself as a Mac with a touch screen.
+const iPad = {
+  userAgent:
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15",
+  viewport: { width: 1180, height: 820 },
+  hasTouch: true,
+}
+
+const touchTests = "**/touch/**"
+
 const config: PlaywrightTestConfig = {
   testDir: path.join(__dirname, "e2e"), // Search for tests in this directory.
   timeout: 60000, // Each test is given 60 seconds.
@@ -26,7 +37,20 @@ const config: PlaywrightTestConfig = {
   projects: [
     {
       name: "Chromium",
+      testIgnore: touchTests,
       use: { browserName: "chromium" },
+    },
+    // Only Chromium can simulate holding and dragging a finger, so it runs all
+    // the touch tests while WebKit runs the ones that do not need gestures.
+    {
+      name: "iPad",
+      testMatch: touchTests,
+      use: { ...iPad, browserName: "chromium" },
+    },
+    {
+      name: "iPad-WebKit",
+      testMatch: touchTests,
+      use: { ...iPad, browserName: "webkit" },
     },
     // Firefox seems to have bugs with opening context menus in the file tree.
     // {
