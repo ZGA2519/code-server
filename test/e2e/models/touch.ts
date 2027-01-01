@@ -94,3 +94,12 @@ export async function openTestFile(codeServerPage: CodeServerPage, name: string,
   await page.locator(".tab", { hasText: name }).waitFor()
   await page.locator(".monaco-editor .view-line").first().waitFor()
 }
+
+/** Write user settings, then reload so the workbench starts with them. */
+export async function updateSettings(codeServerPage: CodeServerPage, settings: Record<string, unknown>): Promise<void> {
+  const dir = path.join(await codeServerPage.workspaceDir, "User")
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, "settings.json"), JSON.stringify(settings))
+  await codeServerPage.page.reload()
+  await codeServerPage.reloadUntilEditorIsReady()
+}

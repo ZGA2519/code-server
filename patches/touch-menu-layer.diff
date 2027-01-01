@@ -1,0 +1,54 @@
+Show the application menu above everything else on iPads
+
+On an iPad the menu behind the hamburger button is drawn behind the side bar, or
+not at all.  See https://github.com/microsoft/vscode/issues/353997.
+
+The menu is a fixed element deep inside the activity bar, below several elements
+that clip their contents.  Desktop browsers do not clip it, and neither does
+Playwright's WebKit, so this was not reproduced outside of a real iPad.  Showing
+the menu as a popover puts it in the browser's top layer, where no ancestor can
+clip or cover it.  The context view already does the same.
+
+To test, open code-server on an iPad and tap the hamburger button.  The menu
+should open next to the activity bar, on top of the side bar.
+
+Index: code-server/lib/vscode/src/vs/base/browser/ui/menu/menubar.css
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/base/browser/ui/menu/menubar.css
++++ code-server/lib/vscode/src/vs/base/browser/ui/menu/menubar.css
+@@ -67,6 +67,15 @@
+ 	position: fixed;
+ }
+ 
++/* Reset the user agent popover styles without overriding any other style; the menubar resets the position */
++:where(.menubar .menubar-menu-items-holder[popover]) {
++	width: auto;
++	height: auto;
++	padding: 0;
++	overflow: visible;
++	color: inherit;
++}
++
+ .menubar .menubar-menu-items-holder.monaco-menu-container {
+ 	outline: 0;
+ 	border: none;
+Index: code-server/lib/vscode/src/vs/base/browser/ui/menu/menubar.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/base/browser/ui/menu/menubar.ts
++++ code-server/lib/vscode/src/vs/base/browser/ui/menu/menubar.ts
+@@ -1036,6 +1036,15 @@ export class MenuBar extends Disposable
+ 		const containerBoundingRect = this.container.getBoundingClientRect();
+ 
+ 		customMenu.buttonElement.appendChild(menuHolder);
++		// Show the menu in the top layer, so that no ancestor can clip or cover it. It stays in place in the DOM for focus
++		// handling and styles, and keeps its fixed position where popovers are not supported.
++		if (typeof menuHolder.showPopover === 'function' && menuHolder.isConnected) {
++			menuHolder.setAttribute('popover', 'manual');
++			// Popovers are centered by default. This must not depend on the style sheet, since the position is measured below.
++			menuHolder.style.inset = 'auto';
++			menuHolder.style.margin = '0';
++			menuHolder.showPopover();
++		}
+ 		const menuHolderZoom = DOM.getDomNodeZoomLevel(menuHolder);
+ 
+ 		if (this.options.compactMode?.horizontal === HorizontalDirection.Right) {
