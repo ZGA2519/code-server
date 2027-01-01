@@ -1,0 +1,432 @@
+Open menus while holding a finger down
+
+Holding a finger on something opens its menu only once the finger lifts, and only
+after 700 ms, so there is no sign that the hold worked.  Native iPad apps open the
+menu while the finger is still down.
+
+This adds the `workbench.touch.enabled` setting, which the other touch patches use
+as well: `auto` (the default) turns the touch controls on when there is a touch
+screen and `off` restores the original behavior.  When on, a finger that stays
+within 10 px for 500 ms opens the menu, unless a second finger lands.  Lifting the
+finger afterwards does nothing.  A mouse, trackpad, or pen is not affected.
+
+To test, hold a finger on a file in the explorer on an iPad.  The menu should open
+before you lift it, and stay open without picking an item when you do.
+
+Index: code-server/lib/vscode/src/vs/base/browser/touch.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/base/browser/touch.ts
++++ code-server/lib/vscode/src/vs/base/browser/touch.ts
+@@ -5,6 +5,7 @@
+ 
+ import * as DomUtils from './dom.js';
+ import { mainWindow } from './window.js';
++import { disposableTimeout } from '../common/async.js';
+ import { memoize } from '../common/decorators.js';
+ import { Event as EventUtils } from '../common/event.js';
+ import { Disposable, IDisposable, markAsSingleton, toDisposable } from '../common/lifecycle.js';
+@@ -27,6 +28,10 @@ interface TouchData {
+ 	rollingTimestamps: number[];
+ 	rollingPageX: number[];
+ 	rollingPageY: number[];
++	/** Whether this touch fires the context menu while still pressed, see {@link Gesture.setHoldWhilePressed}. */
++	holdWhilePressed: boolean;
++	/** Whether the context menu fired, after which the rest of the touch does nothing. */
++	held: boolean;
+ }
+ 
+ export interface GestureEvent extends MouseEvent {
+@@ -50,6 +55,7 @@ interface Touch {
+ 	radiusY: number;
+ 	rotationAngle: number;
+ 	force: number;
++	touchType?: 'direct' | 'stylus'; // Safari only
+ 	target: Element;
+ }
+ 
+@@ -71,11 +77,15 @@ export class Gesture extends Disposable
+ 	private static readonly SCROLL_FRICTION = -0.005;
+ 	private static INSTANCE: Gesture;
+ 	private static readonly HOLD_DELAY = 700;
++	private static readonly HOLD_WHILE_PRESSED_DELAY = 500;
++	private static readonly HOLD_WHILE_PRESSED_TOLERANCE = 10; // px
++	private static holdWhilePressed = false;
+ 
+ 	private dispatched = false;
+ 	private readonly targets = new LinkedList<HTMLElement>();
+ 	private readonly ignoreTargets = new LinkedList<HTMLElement>();
+ 	private handle: IDisposable | null;
++	private holdTimer: IDisposable | null = null;
+ 
+ 	private readonly activeTouches: { [id: number]: TouchData };
+ 
+@@ -95,6 +105,7 @@ export class Gesture extends Disposable
+ 			disposables.add(DomUtils.addDisposableListener(window.document, 'touchstart', (e: TouchEvent) => this.onTouchStart(e), { passive: false }));
+ 			disposables.add(DomUtils.addDisposableListener(window.document, 'touchend', (e: TouchEvent) => this.onTouchEnd(window, e)));
+ 			disposables.add(DomUtils.addDisposableListener(window.document, 'touchmove', (e: TouchEvent) => this.onTouchMove(e), { passive: false }));
++			disposables.add(DomUtils.addDisposableListener(window.document, 'touchcancel', (e: TouchEvent) => this.onTouchCancel(e)));
+ 		}, { window: mainWindow, disposables: this._store }));
+ 	}
+ 
+@@ -123,6 +134,14 @@ export class Gesture extends Disposable
+ 	}
+ 
+ 	/**
++	 * Fire the context menu event while the finger is still pressed instead of when it lifts, like native apps do.
++	 * Does not apply to a pen.
++	 */
++	public static setHoldWhilePressed(enabled: boolean): void {
++		Gesture.holdWhilePressed = enabled;
++	}
++
++	/**
+ 	 * Whether the device is able to represent touch events.
+ 	 */
+ 	@memoize
+@@ -145,6 +164,7 @@ export class Gesture extends Disposable
+ 			this.handle.dispose();
+ 			this.handle = null;
+ 		}
++		this.cancelHold();
+ 
+ 		super.dispose();
+ 	}
+@@ -168,7 +188,9 @@ export class Gesture extends Disposable
+ 				initialPageY: touch.pageY,
+ 				rollingTimestamps: [timestamp],
+ 				rollingPageX: [touch.pageX],
+-				rollingPageY: [touch.pageY]
++				rollingPageY: [touch.pageY],
++				holdWhilePressed: Gesture.holdWhilePressed && touch.touchType !== 'stylus',
++				held: false
+ 			};
+ 
+ 			const evt = this.newGestureEvent(EventType.Start, touch.target);
+@@ -177,6 +199,12 @@ export class Gesture extends Disposable
+ 			this.dispatchEvent(evt);
+ 		}
+ 
++		this.cancelHold();
++		const touches = Object.values(this.activeTouches);
++		if (touches.length === 1 && touches[0].holdWhilePressed) {
++			this.holdTimer = disposableTimeout(() => this.onHold(touches[0]), Gesture.HOLD_WHILE_PRESSED_DELAY);
++		}
++
+ 		if (this.dispatched) {
+ 			e.preventDefault();
+ 			e.stopPropagation();
+@@ -184,10 +212,36 @@ export class Gesture extends Disposable
+ 		}
+ 	}
+ 
++	private cancelHold(): void {
++		this.holdTimer?.dispose();
++		this.holdTimer = null;
++	}
++
++	private onHold(data: TouchData): void {
++		this.cancelHold();
++		data.held = true;
++
++		const evt = this.newGestureEvent(EventType.Contextmenu, data.initialTarget);
++		evt.pageX = data.rollingPageX.at(-1)!;
++		evt.pageY = data.rollingPageY.at(-1)!;
++		this.dispatchEvent(evt);
++
++		// There is no touch event to prevent here
++		this.dispatched = false;
++	}
++
++	private onTouchCancel(e: TouchEvent): void {
++		this.cancelHold();
++		for (let i = 0, len = e.changedTouches.length; i < len; i++) {
++			delete this.activeTouches[e.changedTouches.item(i).identifier];
++		}
++	}
++
+ 	private onTouchEnd(targetWindow: Window, e: TouchEvent): void {
+ 		const timestamp = Date.now(); // use Date.now() because on FF e.timeStamp is not epoch based.
+ 
+ 		const activeTouchCount = Object.keys(this.activeTouches).length;
++		this.cancelHold();
+ 
+ 		for (let i = 0, len = e.changedTouches.length; i < len; i++) {
+ 
+@@ -199,9 +253,12 @@ export class Gesture extends Disposable
+ 			}
+ 
+ 			const data = this.activeTouches[touch.identifier],
+-				holdTime = Date.now() - data.initialTimeStamp;
++				holdTime = Date.now() - data.initialTimeStamp,
++				holdDelay = data.holdWhilePressed ? Gesture.HOLD_WHILE_PRESSED_DELAY : Gesture.HOLD_DELAY;
+ 
+-			if (holdTime < Gesture.HOLD_DELAY
++			if (data.held) {
++				// The context menu already fired, lifting the finger must not do anything else
++			} else if (holdTime < holdDelay
+ 				&& Math.abs(data.initialPageX - data.rollingPageX.at(-1)!) < 30
+ 				&& Math.abs(data.initialPageY - data.rollingPageY.at(-1)!) < 30) {
+ 
+@@ -210,14 +267,17 @@ export class Gesture extends Disposable
+ 				evt.pageY = data.rollingPageY.at(-1)!;
+ 				this.dispatchEvent(evt);
+ 
+-			} else if (holdTime >= Gesture.HOLD_DELAY
++			} else if (holdTime >= holdDelay
+ 				&& Math.abs(data.initialPageX - data.rollingPageX.at(-1)!) < 30
+ 				&& Math.abs(data.initialPageY - data.rollingPageY.at(-1)!) < 30) {
+ 
+-				const evt = this.newGestureEvent(EventType.Contextmenu, data.initialTarget);
+-				evt.pageX = data.rollingPageX.at(-1)!;
+-				evt.pageY = data.rollingPageY.at(-1)!;
+-				this.dispatchEvent(evt);
++				// Otherwise the hold was canceled by moving or by a second finger
++				if (!data.holdWhilePressed) {
++					const evt = this.newGestureEvent(EventType.Contextmenu, data.initialTarget);
++					evt.pageX = data.rollingPageX.at(-1)!;
++					evt.pageY = data.rollingPageY.at(-1)!;
++					this.dispatchEvent(evt);
++				}
+ 
+ 			} else if (activeTouchCount === 1) {
+ 				const finalX = data.rollingPageX.at(-1)!;
+@@ -353,6 +413,14 @@ export class Gesture extends Disposable
+ 			}
+ 
+ 			const data = this.activeTouches[touch.identifier];
++			if (data.held) {
++				e.preventDefault(); // The finger may drift while the menu is open, that must not scroll anything
++				continue;
++			}
++
++			if (Math.hypot(touch.pageX - data.initialPageX, touch.pageY - data.initialPageY) > Gesture.HOLD_WHILE_PRESSED_TOLERANCE) {
++				this.cancelHold();
++			}
+ 
+ 			const evt = this.newGestureEvent(EventType.Change, data.initialTarget);
+ 			evt.translationX = touch.pageX - data.rollingPageX.at(-1)!;
+Index: code-server/lib/vscode/src/vs/base/test/browser/touch.test.ts
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/base/test/browser/touch.test.ts
+@@ -0,0 +1,127 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import * as sinon from 'sinon';
++import { $, addDisposableListener } from '../../browser/dom.js';
++import { EventType, Gesture, GestureEvent } from '../../browser/touch.js';
++import { mainWindow } from '../../browser/window.js';
++import { toDisposable } from '../../common/lifecycle.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../common/utils.js';
++
++suite('Gesture hold', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	interface IFinger { id: number; x: number; y: number }
++
++	let clock: sinon.SinonFakeTimers;
++	let target: HTMLElement;
++	let events: string[];
++	let down: IFinger[];
++
++	// Not every browser lets a page construct touch events, so build the parts
++	// that are read.
++	function fire(type: string, changed: IFinger[]): void {
++		const list = (fingers: IFinger[]) => {
++			const touches = fingers.map(f => ({ identifier: f.id, target, pageX: f.x, pageY: f.y, clientX: f.x, clientY: f.y }));
++			return Object.assign(touches, { item: (i: number) => touches[i] });
++		};
++		const event = new Event(type, { bubbles: true, cancelable: true });
++		Object.defineProperties(event, {
++			touches: { value: list(down) },
++			targetTouches: { value: list(down) },
++			changedTouches: { value: list(changed) },
++		});
++		target.dispatchEvent(event);
++	}
++
++	function press(finger: IFinger): void {
++		down.push(finger);
++		fire('touchstart', [finger]);
++	}
++
++	function move(finger: IFinger): void {
++		down = down.map(f => f.id === finger.id ? finger : f);
++		fire('touchmove', [finger]);
++	}
++
++	function lift(id: number): void {
++		const finger = down.find(f => f.id === id)!;
++		down = down.filter(f => f.id !== id);
++		fire('touchend', [finger]);
++	}
++
++	setup(function () {
++		// Gestures are not handled at all without a touch screen.
++		const isTouchDevice = sinon.stub(Gesture, 'isTouchDevice').returns(true);
++		store.add(toDisposable(() => isTouchDevice.restore()));
++		clock = sinon.useFakeTimers({ now: Date.now() });
++		store.add(toDisposable(() => clock.restore()));
++		down = [];
++		events = [];
++		target = mainWindow.document.body.appendChild($('div'));
++		store.add(toDisposable(() => target.remove()));
++		store.add(Gesture.addTarget(target));
++		for (const [name, type] of [['tap', EventType.Tap], ['menu', EventType.Contextmenu]] as const) {
++			store.add(addDisposableListener(target, type, (e: GestureEvent) => events.push(`${name} ${e.pageX},${e.pageY}`)));
++		}
++		Gesture.setHoldWhilePressed(true);
++		store.add(toDisposable(() => Gesture.setHoldWhilePressed(false)));
++	});
++
++	test('fires once after 500 ms while still pressed', () => {
++		press({ id: 1, x: 20, y: 30 });
++		clock.tick(499);
++		assert.deepStrictEqual(events, []);
++		clock.tick(1);
++		assert.deepStrictEqual(events, ['menu 20,30']);
++		clock.tick(1000);
++		lift(1);
++		assert.deepStrictEqual(events, ['menu 20,30']);
++	});
++
++	test('a short press is still a tap', () => {
++		press({ id: 1, x: 20, y: 30 });
++		clock.tick(200);
++		lift(1);
++		clock.tick(1000);
++		assert.deepStrictEqual(events, ['tap 20,30']);
++	});
++
++	test('does not fire after moving more than 10 px', () => {
++		press({ id: 1, x: 20, y: 30 });
++		move({ id: 1, x: 20, y: 41 });
++		clock.tick(1000);
++		lift(1);
++		assert.deepStrictEqual(events, []);
++	});
++
++	test('tolerates a finger that is not perfectly still', () => {
++		press({ id: 1, x: 20, y: 30 });
++		move({ id: 1, x: 24, y: 35 });
++		clock.tick(500);
++		assert.deepStrictEqual(events, ['menu 24,35']);
++		lift(1);
++	});
++
++	test('does not fire when a second finger lands', () => {
++		press({ id: 1, x: 20, y: 30 });
++		clock.tick(300);
++		press({ id: 2, x: 80, y: 30 });
++		clock.tick(1000);
++		lift(1);
++		lift(2);
++		assert.deepStrictEqual(events, []);
++	});
++
++	test('keeps the original timing when turned off', () => {
++		Gesture.setHoldWhilePressed(false);
++		press({ id: 1, x: 20, y: 30 });
++		clock.tick(800);
++		assert.deepStrictEqual(events, []);
++		lift(1);
++		assert.deepStrictEqual(events, ['menu 20,30']);
++	});
++});
+Index: code-server/lib/vscode/src/vs/platform/touch/browser/touch.ts
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/platform/touch/browser/touch.ts
+@@ -0,0 +1,20 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { Gesture } from '../../../base/browser/touch.js';
++import { IConfigurationService } from '../../configuration/common/configuration.js';
++
++export const TOUCH_ENABLED_SETTING = 'workbench.touch.enabled';
++
++/**
++ * Whether the controls for using the workbench with fingers are turned on.
++ */
++export function isTouchEnabled(configurationService: IConfigurationService): boolean {
++	switch (configurationService.getValue(TOUCH_ENABLED_SETTING)) {
++		case 'on': return true;
++		case 'off': return false;
++		default: return Gesture.isTouchDevice();
++	}
++}
+Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contribution.ts
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contribution.ts
+@@ -0,0 +1,49 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { Gesture } from '../../../../base/browser/touch.js';
++import { Event } from '../../../../base/common/event.js';
++import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
++import { localize } from '../../../../nls.js';
++import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
++import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
++import { Registry } from '../../../../platform/registry/common/platform.js';
++import { isTouchEnabled, TOUCH_ENABLED_SETTING } from '../../../../platform/touch/browser/touch.js';
++import { workbenchConfigurationNodeBase } from '../../../common/configuration.js';
++import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
++
++Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
++	...workbenchConfigurationNodeBase,
++	properties: {
++		[TOUCH_ENABLED_SETTING]: {
++			type: 'string',
++			enum: ['auto', 'on', 'off'],
++			enumDescriptions: [
++				localize('workbench.touch.enabled.auto', "Show touch controls on devices with a touch screen."),
++				localize('workbench.touch.enabled.on', "Always show touch controls."),
++				localize('workbench.touch.enabled.off', "Never show touch controls."),
++			],
++			default: 'auto',
++			description: localize('workbench.touch.enabled', "Controls whether the workbench shows controls for using it with fingers. A mouse, trackpad, or pen works the same either way.")
++		}
++	}
++});
++
++class TouchContribution extends Disposable implements IWorkbenchContribution {
++
++	static readonly ID = 'workbench.contrib.touch';
++
++	constructor(
++		@IConfigurationService configurationService: IConfigurationService,
++	) {
++		super();
++
++		const onDidChange = Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(TOUCH_ENABLED_SETTING), this._store);
++		this._register(Event.runAndSubscribe(onDidChange, () => Gesture.setHoldWhilePressed(isTouchEnabled(configurationService))));
++		this._register(toDisposable(() => Gesture.setHoldWhilePressed(false)));
++	}
++}
++
++registerWorkbenchContribution2(TouchContribution.ID, TouchContribution, WorkbenchPhase.BlockRestore);
+Index: code-server/lib/vscode/src/vs/workbench/workbench.web.main.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/workbench.web.main.ts
++++ code-server/lib/vscode/src/vs/workbench/workbench.web.main.ts
+@@ -141,6 +141,9 @@ registerSingleton(IAgentHostDebugLogsExp
+ 
+ //#region --- workbench contributions
+ 
++// Touch
++import './contrib/touch/browser/touch.contribution.js';
++
+ // Logs
+ import './contrib/logs/browser/logs.contribution.js';
+ 
