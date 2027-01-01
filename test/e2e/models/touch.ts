@@ -103,3 +103,14 @@ export async function updateSettings(codeServerPage: CodeServerPage, settings: R
   await codeServerPage.page.reload()
   await codeServerPage.reloadUntilEditorIsReady()
 }
+
+/** Open a terminal with the keyboard, then tap it to focus it. */
+export async function openTerminal(codeServerPage: CodeServerPage): Promise<void> {
+  const { page } = codeServerPage
+  await page.keyboard.press("F1")
+  await page.locator(".quick-input-widget input").first().fill(">Terminal: Create New Terminal")
+  await page.locator(".quick-input-list .monaco-list-row", { hasText: "Create New Terminal" }).first().waitFor()
+  await page.keyboard.press("Enter")
+  await page.locator(".terminal-wrapper.active .xterm-screen").tap()
+  await page.locator("textarea.xterm-helper-textarea:focus").waitFor()
+}

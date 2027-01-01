@@ -1,0 +1,529 @@
+Add a row of keys above the on-screen keyboard
+
+The iPad's on-screen keyboard has no Esc, Tab, Ctrl, Cmd, or arrow keys, so most
+of the editor and the terminal can not be used with it.
+
+While that keyboard is open there is now a row above it with those keys, some
+characters that are hard to reach, Undo, and a button to close the keyboard.  Ctrl
+and Cmd apply to the next key, whether that is on the row or on the keyboard.  The
+workbench shrinks to make space.  A hardware keyboard does not show the row.  This
+is part of `workbench.touch.enabled`.
+
+To test, tap in a file on an iPad without a hardware keyboard.  Then run
+`sleep 100` in the terminal, tap Ctrl, and type c.
+
+Index: code-server/lib/vscode/src/vs/workbench/browser/layout.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/browser/layout.ts
++++ code-server/lib/vscode/src/vs/workbench/browser/layout.ts
+@@ -2225,6 +2225,15 @@ export abstract class Layout extends Dis
+ 
+ 	//#endregion
+ 
++	private mainContainerBottomInset = 0;
++
++	setMainContainerBottomInset(height: number): void {
++		if (this.mainContainerBottomInset !== height) {
++			this.mainContainerBottomInset = height;
++			this.layout();
++		}
++	}
++
+ 	layout(): void {
+ 		if (!this.disposed) {
+ 			this._mainContainerDimension = getClientArea(this.state.runtime.mainWindowFullscreen ?
+@@ -2232,6 +2241,9 @@ export abstract class Layout extends Dis
+ 				this.parent,				// in that case the workbench will span the entire site
+ 				this.contextService.getWorkbenchState() === WorkbenchState.EMPTY ? DEFAULT_EMPTY_WINDOW_DIMENSIONS : DEFAULT_WORKSPACE_WINDOW_DIMENSIONS // running with fallback to ensure no error is thrown (https://github.com/microsoft/vscode/issues/240242)
+ 			);
++			if (this.mainContainerBottomInset) {
++				this._mainContainerDimension = new Dimension(this._mainContainerDimension.width, Math.max(0, this._mainContainerDimension.height - this.mainContainerBottomInset));
++			}
+ 
+ 			this.logService.trace(`Layout#layout, height: ${this._mainContainerDimension.height}, width: ${this._mainContainerDimension.width}`);
+ 
+Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/syntheticKey.ts
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/syntheticKey.ts
+@@ -0,0 +1,78 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++export interface IKeyModifiers {
++	readonly ctrl?: boolean;
++	readonly meta?: boolean;
++	readonly shift?: boolean;
++}
++
++/** The `code` and the legacy `keyCode` of the keys that are neither a letter nor a digit. */
++const KEYS: Record<string, [code: string, keyCode: number]> = {
++	'Escape': ['Escape', 27],
++	'Tab': ['Tab', 9],
++	'Enter': ['Enter', 13],
++	'Backspace': ['Backspace', 8],
++	'Delete': ['Delete', 46],
++	'ArrowLeft': ['ArrowLeft', 37],
++	'ArrowUp': ['ArrowUp', 38],
++	'ArrowRight': ['ArrowRight', 39],
++	'ArrowDown': ['ArrowDown', 40],
++	' ': ['Space', 32],
++	';': ['Semicolon', 186],
++	'=': ['Equal', 187],
++	',': ['Comma', 188],
++	'-': ['Minus', 189],
++	'.': ['Period', 190],
++	'/': ['Slash', 191],
++	'`': ['Backquote', 192],
++	'[': ['BracketLeft', 219],
++	'\\': ['Backslash', 220],
++	']': ['BracketRight', 221],
++	'\'': ['Quote', 222],
++};
++
++function describeKey(key: string): [code: string, keyCode: number] {
++	if (/^[a-z]$/i.test(key)) {
++		return [`Key${key.toUpperCase()}`, key.toUpperCase().charCodeAt(0)];
++	}
++	if (/^[0-9]$/.test(key)) {
++		return [`Digit${key}`, key.charCodeAt(0)];
++	}
++	return KEYS[key] ?? ['', 0];
++}
++
++/**
++ * Press and release a key.  This runs whatever listens to the key but, unlike a real key, does not insert any text.
++ */
++export function dispatchKey(target: HTMLElement, key: string, mods: IKeyModifiers): void {
++	const [code, keyCode] = describeKey(key);
++	for (const type of ['keydown', 'keyup']) {
++		const event = new KeyboardEvent(type, {
++			key,
++			code,
++			ctrlKey: !!mods.ctrl,
++			metaKey: !!mods.meta,
++			shiftKey: !!mods.shift,
++			bubbles: true,
++			cancelable: true,
++			composed: true,
++		});
++		// Not all browsers take these from the constructor
++		Object.defineProperty(event, 'keyCode', { get: () => keyCode });
++		Object.defineProperty(event, 'which', { get: () => keyCode });
++		target.dispatchEvent(event);
++	}
++}
++
++/** With a hardware keyboard only a bar with shortcuts covers the page, which is 69 pixels high at most. */
++const MIN_KEYBOARD_HEIGHT = 100;
++
++/**
++ * Whether the on-screen keyboard is open.  It shrinks the visual viewport but not the window.
++ */
++export function isSoftKeyboardVisible(innerHeight: number, viewportHeight: number): boolean {
++	return innerHeight - viewportHeight > MIN_KEYBOARD_HEIGHT;
++}
+Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contribution.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contribution.ts
++++ code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contribution.ts
+@@ -13,6 +13,7 @@ import { Registry } from '../../../../pl
+ import { isTouchEnabled, TOUCH_ENABLED_SETTING } from '../../../../platform/touch/browser/touch.js';
+ import { workbenchConfigurationNodeBase } from '../../../common/configuration.js';
+ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
++import { TouchKeyRow } from './touchKeyRow.js';
+ 
+ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
+ 	...workbenchConfigurationNodeBase,
+@@ -47,3 +48,4 @@ class TouchContribution extends Disposab
+ }
+ 
+ registerWorkbenchContribution2(TouchContribution.ID, TouchContribution, WorkbenchPhase.BlockRestore);
++registerWorkbenchContribution2(TouchKeyRow.ID, TouchKeyRow, WorkbenchPhase.AfterRestored);
+Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow.css
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow.css
+@@ -0,0 +1,42 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++/* This is next to the workbench instead of in it, so it can not use the color variables of the workbench. */
++.touch-key-row {
++	position: absolute;
++	left: 0;
++	right: 0;
++	height: 44px;
++	box-sizing: border-box;
++	display: flex;
++	overflow-x: auto;
++	scrollbar-width: none;
++	border-top: 1px solid transparent;
++	font-family: system-ui, -apple-system, sans-serif;
++	font-size: 15px;
++	touch-action: pan-x;
++	user-select: none;
++	-webkit-user-select: none;
++	-webkit-touch-callout: none;
++}
++
++.touch-key-row.hidden {
++	display: none;
++}
++
++.touch-key-row-key {
++	flex: 1 0 auto;
++	min-width: 44px;
++	padding: 0 8px;
++	box-sizing: border-box;
++	display: flex;
++	align-items: center;
++	justify-content: center;
++	white-space: nowrap;
++}
++
++.touch-key-row-key:active {
++	opacity: 0.5;
++}
+Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow.ts
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow.ts
+@@ -0,0 +1,258 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import './touchKeyRow.css';
++import * as dom from '../../../../base/browser/dom.js';
++import { Gesture } from '../../../../base/browser/touch.js';
++import { mainWindow } from '../../../../base/browser/window.js';
++import { toDisposable } from '../../../../base/common/lifecycle.js';
++import { MultiCommand, RedoCommand, SelectAllCommand, UndoCommand } from '../../../../editor/browser/editorExtensions.js';
++import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
++import { ScrollType } from '../../../../editor/common/editorCommon.js';
++import { CopyAction, CutAction, PasteAction } from '../../../../editor/contrib/clipboard/browser/clipboard.js';
++import { SnippetController2 } from '../../../../editor/contrib/snippet/browser/snippetController2.js';
++import { localize } from '../../../../nls.js';
++import { ICommandService } from '../../../../platform/commands/common/commands.js';
++import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
++import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
++import { buttonBackground, buttonForeground, contrastBorder, editorWidgetBackground, editorWidgetForeground, widgetBorder } from '../../../../platform/theme/common/colorRegistry.js';
++import { IThemeService, Themable } from '../../../../platform/theme/common/themeService.js';
++import { isTouchEnabled, TOUCH_ENABLED_SETTING } from '../../../../platform/touch/browser/touch.js';
++import { IWorkbenchContribution } from '../../../common/contributions.js';
++import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
++import { ITerminalService } from '../../terminal/browser/terminal.js';
++import { dispatchKey, isSoftKeyboardVisible } from './syntheticKey.js';
++
++const ROW_HEIGHT = 44;
++
++type StickyKey = 'ctrl' | 'meta';
++
++/**
++ * A row above the on-screen keyboard with the keys that it lacks.  Ctrl and Cmd are sticky: they apply to the next key,
++ * whether that is on the row or on the keyboard.
++ */
++export class TouchKeyRow extends Themable implements IWorkbenchContribution {
++
++	static readonly ID = 'workbench.contrib.touchKeyRow';
++
++	private readonly _row = dom.$('.touch-key-row.hidden', { role: 'toolbar', 'aria-label': localize('touchKeyRow', "Keys") });
++	private readonly _stickyKeys: Record<StickyKey, HTMLElement>;
++	private readonly _sticky = new Set<StickyKey>();
++	private _visible = false;
++	private _dispatching = false;
++
++	constructor(
++		@IThemeService themeService: IThemeService,
++		@IConfigurationService private readonly _configurationService: IConfigurationService,
++		@IWorkbenchLayoutService private readonly _layoutService: IWorkbenchLayoutService,
++		@ICodeEditorService private readonly _codeEditorService: ICodeEditorService,
++		@ITerminalService private readonly _terminalService: ITerminalService,
++		@ICommandService private readonly _commandService: ICommandService,
++		@IInstantiationService private readonly _instantiationService: IInstantiationService,
++	) {
++		super(themeService);
++
++		this._addKey(localize('touchKeyRow.escape', "Esc"), () => this._press('Escape'));
++		this._addKey(localize('touchKeyRow.tab', "Tab"), () => this._press('Tab'));
++		this._stickyKeys = {
++			ctrl: this._addKey(localize('touchKeyRow.ctrl', "Ctrl"), () => this._toggleSticky('ctrl')),
++			meta: this._addKey(localize('touchKeyRow.cmd', "Cmd"), () => this._toggleSticky('meta')),
++		};
++		this._addKey(localize('touchKeyRow.left', "Left"), () => this._press('ArrowLeft'), '\u2190');
++		this._addKey(localize('touchKeyRow.down', "Down"), () => this._press('ArrowDown'), '\u2193');
++		this._addKey(localize('touchKeyRow.up', "Up"), () => this._press('ArrowUp'), '\u2191');
++		this._addKey(localize('touchKeyRow.right', "Right"), () => this._press('ArrowRight'), '\u2192');
++		this._addKey('/', () => this._sticky.size ? this._press('/') : this._insert('/'));
++		this._addKey('|', () => this._insert('|'));
++		this._addKey('{ }', () => this._insert('{', '}'));
++		this._addKey('( )', () => this._insert('(', ')'));
++		this._addKey(localize('touchKeyRow.undo', "Undo"), () => this._run(UndoCommand));
++		this._addKey(localize('touchKeyRow.hide', "Hide"), () => this._focused()?.blur());
++		this._updateSticky();
++		this.updateStyles();
++
++		const container = this._layoutService.mainContainer;
++		container.after(this._row);
++		this._register(toDisposable(() => {
++			this._row.remove();
++			this._layoutService.setMainContainerBottomInset?.(0);
++		}));
++
++		this._register(Gesture.ignoreTarget(this._row));
++		// Keep the focus where it is, otherwise the keyboard closes
++		this._register(dom.addDisposableListener(this._row, 'mousedown', e => e.preventDefault()));
++
++		this._register(dom.addDisposableListener(mainWindow, 'keydown', (e: KeyboardEvent) => this._onKeyDown(e), true));
++		this._register(dom.addDisposableListener(mainWindow, 'focusin', () => this._clearSticky(), true));
++
++		if (mainWindow.visualViewport) {
++			this._register(dom.addDisposableListener(mainWindow.visualViewport, 'resize', () => this._update()));
++		}
++		this._register(this._configurationService.onDidChangeConfiguration(e => {
++			if (e.affectsConfiguration(TOUCH_ENABLED_SETTING)) {
++				this._update();
++			}
++		}));
++		this._register(this._layoutService.onDidLayoutMainContainer(({ height }) => this._row.style.top = `${height}px`));
++		this._update();
++	}
++
++	override updateStyles(): void {
++		this._row.style.backgroundColor = this.getColor(editorWidgetBackground) ?? '';
++		this._row.style.color = this.getColor(editorWidgetForeground) ?? '';
++		this._row.style.borderTopColor = this.getColor(widgetBorder) ?? this.getColor(contrastBorder) ?? 'transparent';
++		this._updateSticky();
++	}
++
++	private _addKey(label: string, run: () => void, text = label): HTMLElement {
++		const key = dom.append(this._row, dom.$('.touch-key-row-key', { role: 'button', 'aria-label': label }, text));
++		this._register(dom.addDisposableListener(key, 'click', e => {
++			dom.EventHelper.stop(e, true);
++			run();
++		}));
++		return key;
++	}
++
++	private _update(): void {
++		const viewport = mainWindow.visualViewport;
++		const visible = !!viewport && isTouchEnabled(this._configurationService) && isSoftKeyboardVisible(mainWindow.innerHeight, viewport.height);
++		if (visible !== this._visible) {
++			this._visible = visible;
++			this._clearSticky();
++			this._row.classList.toggle('hidden', !visible);
++			this._layoutService.setMainContainerBottomInset?.(visible ? ROW_HEIGHT : 0);
++		}
++		if (visible) {
++			// The keyboard may have covered the line that is being edited
++			const editor = this._codeEditorService.getFocusedCodeEditor();
++			const position = editor?.getPosition();
++			if (editor && position) {
++				editor.revealPositionInCenterIfOutsideViewport(position, ScrollType.Immediate);
++			}
++		}
++	}
++
++	private _focused(): HTMLElement | undefined {
++		const element = dom.getActiveElement();
++		return dom.isHTMLElement(element) ? element : undefined;
++	}
++
++	private _isInTerminal(): boolean {
++		return !!this._focused()?.classList.contains('xterm-helper-textarea');
++	}
++
++	//#region Sticky keys
++
++	private _toggleSticky(key: StickyKey): void {
++		if (!this._sticky.delete(key)) {
++			this._sticky.add(key);
++		}
++		this._updateSticky();
++	}
++
++	private _clearSticky(): void {
++		if (this._sticky.size) {
++			this._sticky.clear();
++			this._updateSticky();
++		}
++	}
++
++	private _updateSticky(): void {
++		for (const key of ['ctrl', 'meta'] as const) {
++			const node = this._stickyKeys?.[key];
++			if (node) {
++				const active = this._sticky.has(key);
++				node.setAttribute('aria-pressed', String(active));
++				node.style.backgroundColor = active ? this.getColor(buttonBackground) ?? '' : '';
++				node.style.color = active ? this.getColor(buttonForeground) ?? '' : '';
++			}
++		}
++	}
++
++	private _onKeyDown(e: KeyboardEvent): void {
++		if (this._dispatching || !this._sticky.size || e.isComposing || ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) {
++			return;
++		}
++		dom.EventHelper.stop(e, true);
++		this._press(e.key, e.shiftKey);
++	}
++
++	//#endregion
++
++	private _press(key: string, shift = false): void {
++		const ctrl = this._sticky.has('ctrl');
++		const meta = this._sticky.has('meta');
++		this._clearSticky();
++
++		if (meta && !ctrl && this._runClipboardKey(key.toLowerCase(), shift)) {
++			return;
++		}
++		const target = this._focused();
++		if (target) {
++			this._dispatching = true;
++			try {
++				dispatchKey(target, key, { ctrl, meta, shift });
++			} finally {
++				this._dispatching = false;
++			}
++		}
++	}
++
++	/** Browsers handle these keys themselves, but only when they are real. */
++	private _runClipboardKey(key: string, shift: boolean): boolean {
++		if (this._isInTerminal()) {
++			const command = new Map([
++				['c', 'workbench.action.terminal.copySelection'],
++				['v', 'workbench.action.terminal.paste'],
++				['a', 'workbench.action.terminal.selectAll'],
++			]).get(key);
++			if (command) {
++				this._commandService.executeCommand(command);
++			}
++			return !!command;
++		}
++		const command = new Map([
++			['c', CopyAction],
++			['x', CutAction],
++			['v', PasteAction],
++			['a', SelectAllCommand],
++			['z', shift ? RedoCommand : UndoCommand],
++		]).get(key);
++		if (command) {
++			this._run(command);
++		}
++		return !!command;
++	}
++
++	private _run(command: MultiCommand): void {
++		this._clearSticky();
++		this._instantiationService.invokeFunction(accessor => command.runCommand(accessor, undefined));
++	}
++
++	/** Insert text, leaving the cursor between `before` and `after`. */
++	private _insert(before: string, after = ''): void {
++		this._clearSticky();
++
++		if (this._isInTerminal()) {
++			this._terminalService.activeInstance?.sendText(before + after, false);
++		} else {
++			const editor = this._codeEditorService.getFocusedCodeEditor();
++			if (!editor) {
++				mainWindow.document.execCommand('insertText', false, before + after);
++				return;
++			}
++			if (!after) {
++				editor.trigger('touchKeyRow', 'type', { text: before });
++				return;
++			}
++			const escape = (text: string) => text.replace(/[\\$}]/g, '\\$&');
++			SnippetController2.get(editor)?.insert(`${escape(before)}\${TM_SELECTED_TEXT}$0${escape(after)}`);
++			return;
++		}
++		if (after) {
++			this._press('ArrowLeft');
++		}
++	}
++}
+Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/test/browser/syntheticKey.test.ts
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/contrib/touch/test/browser/syntheticKey.test.ts
+@@ -0,0 +1,54 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { $, addDisposableListener } from '../../../../../base/browser/dom.js';
++import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
++import { KeyCode } from '../../../../../base/common/keyCodes.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
++import { dispatchKey, isSoftKeyboardVisible } from '../../browser/syntheticKey.js';
++
++suite('Touch key row', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	function press(key: string, mods: { ctrl?: boolean; meta?: boolean } = {}) {
++		const target = $('textarea');
++		const events: KeyboardEvent[] = [];
++		store.add(addDisposableListener(target, 'keydown', (e: KeyboardEvent) => events.push(e)));
++		store.add(addDisposableListener(target, 'keyup', (e: KeyboardEvent) => events.push(e)));
++		dispatchKey(target, key, mods);
++		assert.deepStrictEqual(events.map(e => e.type), ['keydown', 'keyup']);
++		return events[0];
++	}
++
++	test('sends keys that the editor and the terminal understand', () => {
++		const actual = ['Escape', 'Tab', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'ArrowRight', 'c', '/'].map(key => {
++			const e = press(key);
++			return [e.key, e.code, e.keyCode, new StandardKeyboardEvent(e).keyCode];
++		});
++		assert.deepStrictEqual(actual, [
++			['Escape', 'Escape', 27, KeyCode.Escape],
++			['Tab', 'Tab', 9, KeyCode.Tab],
++			['ArrowLeft', 'ArrowLeft', 37, KeyCode.LeftArrow],
++			['ArrowDown', 'ArrowDown', 40, KeyCode.DownArrow],
++			['ArrowUp', 'ArrowUp', 38, KeyCode.UpArrow],
++			['ArrowRight', 'ArrowRight', 39, KeyCode.RightArrow],
++			['c', 'KeyC', 67, KeyCode.KeyC],
++			['/', 'Slash', 191, KeyCode.Slash],
++		]);
++	});
++
++	test('sets the modifiers', () => {
++		const ctrl = press('c', { ctrl: true });
++		const meta = press('s', { meta: true });
++		assert.deepStrictEqual([ctrl.ctrlKey, ctrl.metaKey, meta.ctrlKey, meta.metaKey], [true, false, false, true]);
++	});
++
++	test('tells the keyboard from the shortcut bar of a hardware keyboard', () => {
++		assert.strictEqual(isSoftKeyboardVisible(820, 820), false);
++		assert.strictEqual(isSoftKeyboardVisible(820, 820 - 69), false);
++		assert.strictEqual(isSoftKeyboardVisible(820, 820 - 300), true);
++	});
++});
+Index: code-server/lib/vscode/src/vs/workbench/services/layout/browser/layoutService.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/services/layout/browser/layoutService.ts
++++ code-server/lib/vscode/src/vs/workbench/services/layout/browser/layoutService.ts
+@@ -516,6 +516,11 @@ export interface IWorkbenchLayoutService
+ 	readonly _serviceBrand: undefined;
+ 
+ 	/**
++	 * Keep space free below the main container, for something that is shown next to it.
++	 */
++	setMainContainerBottomInset?(height: number): void;
++
++	/**
+ 	 * Emits when the zen mode is enabled or disabled.
+ 	 */
+ 	readonly onDidChangeZenMode: Event<boolean>;
