@@ -132,6 +132,13 @@ jobs:
         with:
           name: linux-x64-package
       - run: tar -xzf package.tar.gz
+      # The tests read the expected version from the source, which is always
+      # 0.0.0, while the package was built with a real one.
+      - name: Use the version of the package under test
+        run: |
+          version=$(jq -er .version release/package.json)
+          jq --arg version "$version" '.version = $version' package.json > package.json.new
+          mv package.json.new package.json
       - run: CODE_SERVER_TEST_ENTRY=./release pnpm run test:e2e --shard=${{ matrix.shard }}/3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
