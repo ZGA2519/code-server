@@ -188,8 +188,8 @@ describe("touch selection", ["--disable-workspace-trust"], {}, () => {
 
     test("should not offer to change a read-only file", async ({ codeServerPage }) => {
       const { page } = codeServerPage
-      await updateSettings(codeServerPage, { "files.readonlyInclude": { "**/a.txt": true } })
-      await openTestFile(codeServerPage, "a.txt", text)
+      await updateSettings(codeServerPage, { "files.readonlyInclude": { "**/readonly.txt": true } })
+      await openTestFile(codeServerPage, "readonly.txt", text)
       const touch = new Touch(page)
       const point = await charPoint(page, 1, 8)
       await touch.hold(point.x, point.y)
@@ -197,6 +197,22 @@ describe("touch selection", ["--disable-workspace-trust"], {}, () => {
       await expect(button(page, "Copy")).toBeVisible()
       await expect(button(page, "Cut")).toHaveCount(0)
       await expect(button(page, "Paste")).toHaveCount(0)
+    })
+
+    test("should keep the buttons while the selection changes", async ({ codeServerPage }) => {
+      const { page } = codeServerPage
+      await openTestFile(codeServerPage, "a.txt", text)
+      const touch = new Touch(page)
+      const point = await charPoint(page, 1, 8)
+      await touch.hold(point.x, point.y)
+      await touch.up()
+      // A tap is lost if its button is replaced before the finger lifts.
+      const copy = (await button(page, "Copy").elementHandle())!
+      const width = (await charPoint(page, 1, 2)).x - (await charPoint(page, 1, 1)).x
+      const from = await center(page, end)
+      await touch.drag(from, { x: from.x + 6 * width, y: from.y })
+      await expect(status(page)).toContainText("(10 selected)")
+      expect(await copy.evaluate((element) => element.isConnected)).toBe(true)
     })
 
     test("should open the normal menu with More", async ({ codeServerPage }) => {

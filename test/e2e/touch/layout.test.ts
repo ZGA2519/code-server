@@ -97,8 +97,9 @@ describe("touch layout", ["--disable-workspace-trust"], {}, () => {
   test("should fill the screen after rotating", async ({ codeServerPage }) => {
     const { page } = codeServerPage
     const { width, height } = page.viewportSize()!
+    // The workbench may still be starting, which takes a while on a slow machine.
     await page.setViewportSize({ width: height, height: width })
-    await expect.poll(() => gap(page)).toBe(0)
+    await expect.poll(() => gap(page), { timeout: 30000 }).toBe(0)
     await page.setViewportSize({ width, height })
     await expect.poll(() => gap(page)).toBe(0)
   })

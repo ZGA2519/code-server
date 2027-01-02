@@ -389,3 +389,16 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchTarget
 +.touch-enabled.modern-ui-tabs.monaco-workbench .part.editor .title.tabs .tabs-container > .tab:not(.sticky-compact).tab-actions-left > .tab-actions {
 +	left: 0 !important;
 +}
+Index: code-server/lib/vscode/src/vs/workbench/browser/window.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/browser/window.ts
++++ code-server/lib/vscode/src/vs/workbench/browser/window.ts
+@@ -290,6 +290,8 @@ export class BrowserWindow extends BaseW
+ 				mainWindow.scrollTo(0, 0);
+ 			}
+ 		}));
++		// The size may have changed since the workbench was created, for example because the device was turned
++		this.layoutService.layout();
+ 
+ 		// Prevent the back/forward gestures in macOS
+ 		this._register(addDisposableListener(this.layoutService.mainContainer, EventType.WHEEL, e => e.preventDefault(), { passive: false }));

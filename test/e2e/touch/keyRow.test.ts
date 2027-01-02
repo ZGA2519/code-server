@@ -171,6 +171,8 @@ describe("touch key row", ["--disable-workspace-trust"], {}, () => {
 
   test("should interrupt a command in the terminal with Ctrl", async ({ codeServerPage }) => {
     const { page } = codeServerPage
+    // Sticky scroll is a second terminal on top of the first.
+    await updateSettings(codeServerPage, { "terminal.integrated.stickyScroll.enabled": false })
     await openTerminal(codeServerPage)
     await setKeyboard(page, 400)
     const terminal = page.locator(".terminal-wrapper.active")

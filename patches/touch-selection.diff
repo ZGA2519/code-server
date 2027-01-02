@@ -430,7 +430,7 @@ Index: code-server/lib/vscode/src/vs/editor/contrib/touchSelection/browser/touch
 ===================================================================
 --- /dev/null
 +++ code-server/lib/vscode/src/vs/editor/contrib/touchSelection/browser/touchSelectionControls.ts
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,204 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -492,6 +492,7 @@ Index: code-server/lib/vscode/src/vs/editor/contrib/touchSelection/browser/touch
 +	};
 +	private readonly _bar = dom.$('.touch-selection-bar');
 +	private readonly _buttons = this._register(new DisposableStore());
++	private _actions: ITouchSelectionButton[] = [];
 +
 +	private readonly _scrolling = this._register(new MutableDisposable());
 +	private _drag: IDrag | undefined;
@@ -520,15 +521,20 @@ Index: code-server/lib/vscode/src/vs/editor/contrib/touchSelection/browser/touch
 +	}
 +
 +	update(): void {
-+		this._buttons.clear();
-+		dom.clearNode(this._bar);
-+		for (const { label, run } of this._host.getButtons()) {
-+			const button = dom.append(this._bar, dom.$('.touch-selection-button', { role: 'button' }, label));
-+			this._buttons.add(dom.addDisposableListener(button, 'click', (e: MouseEvent) => {
-+				// Do not stop the event, the clipboard service prepares for copying in Safari when it reaches the workbench
-+				this._host.focus();
-+				run(e);
-+			}));
++		const previous = this._actions;
++		this._actions = this._host.getButtons();
++		// Otherwise keep the buttons, since a tap is lost when its button is replaced before the finger lifts
++		if (previous.length !== this._actions.length || previous.some(({ label }, index) => label !== this._actions[index].label)) {
++			this._buttons.clear();
++			dom.clearNode(this._bar);
++			for (const [index, { label }] of this._actions.entries()) {
++				const button = dom.append(this._bar, dom.$('.touch-selection-button', { role: 'button' }, label));
++				this._buttons.add(dom.addDisposableListener(button, 'click', (e: MouseEvent) => {
++					// Do not stop the event, the clipboard service prepares for copying in Safari when it reaches the workbench
++					this._host.focus();
++					this._actions[index].run(e);
++				}));
++			}
 +		}
 +		this.layout();
 +	}
