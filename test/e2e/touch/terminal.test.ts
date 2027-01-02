@@ -1,6 +1,6 @@
 import { Page } from "@playwright/test"
-import { CodeServerPage } from "../models/CodeServer"
 import { describe, expect } from "../baseFixture"
+import { CodeServerPage } from "../models/CodeServer"
 import { openTerminal, Point, setKeyboard, test, Touch, updateSettings } from "../models/touch"
 
 const controls = ".terminal-wrapper.active .touch-selection"
