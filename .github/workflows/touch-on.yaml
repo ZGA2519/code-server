@@ -45,4 +45,4 @@ jobs:
             storage) files=e2e/storage.test.ts ;;
             rest) files=$(cd test && ls e2e/*.test.ts | grep -vE 'extensions|storage') ;;
           esac
-          CODE_SERVER_TEST_ENTRY=./release ./ci/dev/test-e2e.sh -c tall.config.ts --project Chromium $files
+          CODE_SERVER_TEST_ENTRY=./release ./ci/dev/test-e2e.sh -c tall.config.ts --project=Chromium $files
