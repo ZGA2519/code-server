@@ -6,11 +6,11 @@ permissions:
 jobs:
   e2e:
     runs-on: ubuntu-22.04
-    timeout-minutes: 40
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        part: [extensions, storage, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
@@ -39,5 +39,10 @@ jobs:
           printf 'import base from "./playwright.config"\nexport default { ...base, maxFailures: 0, use: { ...base.use, viewport: { width: 1280, height: 1600 } } }\n' > test/tall.config.ts
           version=$(jq -er .version release/package.json)
           jq --arg v "$version" '.version = $v' package.json > p.json && mv p.json package.json
-      - run: CODE_SERVER_TEST_ENTRY=./release ./node_modules/.bin/playwright test -c tall.config.ts --project Chromium --shard=${{ matrix.shard }}/2
-        working-directory: test
+      - run: |
+          case ${{ matrix.part }} in
+            extensions) files=e2e/extensions.test.ts ;;
+            storage) files=e2e/storage.test.ts ;;
+            rest) files=$(cd test && ls e2e/*.test.ts | grep -vE 'extensions|storage') ;;
+          esac
+          CODE_SERVER_TEST_ENTRY=./release ./ci/dev/test-e2e.sh -c tall.config.ts --project Chromium $files
