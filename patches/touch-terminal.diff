@@ -1,0 +1,426 @@
+Select text in the terminal with a finger
+
+Dragging in the terminal scrolls, which leaves no way to select text with a finger,
+or to copy or paste without a keyboard.
+
+Holding a finger on a word in the terminal now selects it and shows the same
+handles and bar as in the editor.  Holding where there is no text offers to paste.
+This is part of `workbench.touch.enabled`.
+
+To test, hold a finger on a word in the terminal on an iPad, drag the handles, then
+copy and paste with the bar.
+
+Index: code-server/lib/vscode/src/vs/workbench/contrib/terminal/terminal.all.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/contrib/terminal/terminal.all.ts
++++ code-server/lib/vscode/src/vs/workbench/contrib/terminal/terminal.all.ts
+@@ -35,5 +35,6 @@ import '../terminalContrib/sendSequence/
+ import '../terminalContrib/sendSignal/browser/terminal.sendSignal.contribution.js';
+ import '../terminalContrib/suggest/browser/terminal.suggest.contribution.js';
+ import '../terminalContrib/telemetry/browser/terminal.telemetry.contribution.js';
++import '../terminalContrib/touch/browser/terminal.touch.contribution.js';
+ import '../terminalContrib/wslRecommendation/browser/terminal.wslRecommendation.contribution.js';
+ import '../terminalContrib/voice/browser/terminal.voice.contribution.js';
+Index: code-server/lib/vscode/src/vs/workbench/contrib/terminalContrib/touch/browser/terminal.touch.contribution.ts
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/contrib/terminalContrib/touch/browser/terminal.touch.contribution.ts
+@@ -0,0 +1,258 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import './terminalTouch.css';
++import type { Terminal as RawXtermTerminal } from '@xterm/xterm';
++import * as dom from '../../../../../base/browser/dom.js';
++import { EventType, Gesture, GestureEvent } from '../../../../../base/browser/touch.js';
++import { Disposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
++import { clamp } from '../../../../../base/common/numbers.js';
++import { Position } from '../../../../../editor/common/core/position.js';
++import { Selection } from '../../../../../editor/common/core/selection.js';
++import { ITouchSelectionButton, ITouchSelectionHost, TouchSelectionControls } from '../../../../../editor/contrib/touchSelection/browser/touchSelectionControls.js';
++import { moveHandle, TouchSelectionHandle } from '../../../../../editor/contrib/touchSelection/browser/touchSelectionModel.js';
++import { localize } from '../../../../../nls.js';
++import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
++import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
++import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
++import { isTouchEnabled } from '../../../../../platform/touch/browser/touch.js';
++import { ITerminalContribution, ITerminalInstance, IXtermTerminal } from '../../../terminal/browser/terminal.js';
++import { registerTerminalContribution, type ITerminalContributionContext } from '../../../terminal/browser/terminalExtensions.js';
++import { TerminalCommandId } from '../../../terminal/common/terminal.js';
++import { findWord } from './terminalWord.js';
++
++type XtermTerminal = IXtermTerminal & { raw: RawXtermTerminal };
++
++/**
++ * Selects text in the terminal with a finger, the same as in the editor.
++ */
++class TerminalTouchContribution extends Disposable implements ITerminalContribution {
++	static readonly ID = 'terminal.touch';
++
++	private readonly _selection = this._register(new MutableDisposable<TerminalTouchSelection>());
++	private _lastPointerType = '';
++
++	constructor(
++		private readonly _ctx: ITerminalContributionContext,
++		@IConfigurationService private readonly _configurationService: IConfigurationService,
++		@IInstantiationService private readonly _instantiationService: IInstantiationService,
++	) {
++		super();
++	}
++
++	xtermOpen(xterm: XtermTerminal): void {
++		// xterm.js listens to touches on this element as well, for scrolling
++		// eslint-disable-next-line no-restricted-syntax
++		const screen = xterm.raw.element?.querySelector<HTMLElement>('.xterm-screen');
++		if (!screen) {
++			return;
++		}
++		this._register(Gesture.addTarget(screen));
++		this._register(dom.addDisposableListener(screen, 'pointerdown', (e: PointerEvent) => this._lastPointerType = e.pointerType, true));
++		this._register(dom.addDisposableListener(screen, EventType.Contextmenu, (e: GestureEvent) => {
++			if (this._lastPointerType === 'touch' && isTouchEnabled(this._configurationService)) {
++				e.preventDefault();
++				this._selection.value = this._instantiationService.createInstance(TerminalTouchSelection, this._ctx.instance, xterm.raw, screen, e, () => this._selection.clear());
++			}
++		}));
++		this._register(dom.addDisposableListener(screen, EventType.Tap, () => {
++			if (this._selection.value) {
++				this._selection.clear();
++				xterm.raw.clearSelection();
++			}
++		}));
++	}
++}
++
++class TerminalTouchSelection extends Disposable implements ITouchSelectionHost {
++
++	private readonly _controls: TouchSelectionControls;
++	/** What was held, counted in cells from the start of the buffer. */
++	private readonly _held: number;
++	private _scrollRemainder = 0;
++
++	constructor(
++		private readonly _instance: ITerminalInstance,
++		private readonly _raw: RawXtermTerminal,
++		private readonly _screen: HTMLElement,
++		e: GestureEvent,
++		private readonly _hide: () => void,
++		@IInstantiationService private readonly _instantiationService: IInstantiationService,
++	) {
++		super();
++
++		const targetWindow = dom.getWindow(this._screen);
++		const { column, row } = this._getCell(e.pageX - targetWindow.scrollX, e.pageY - targetWindow.scrollY, Math.floor);
++		this._held = row * this._raw.cols + Math.min(column, this._raw.cols - 1);
++		this._selectHeld();
++		this._raw.focus();
++
++		// Next to the screen instead of in it, where xterm.js would take the touches
++		const element = this._raw.element!;
++		this._controls = this._register(new TouchSelectionControls(element, this));
++		element.append(this._controls.domNode);
++		this._register(toDisposable(() => this._controls.domNode.remove()));
++
++		const startedEmpty = this.isEmpty();
++		this._register(this._raw.onSelectionChange(() => {
++			if (this.isEmpty() && !startedEmpty) {
++				this._hide();
++			} else {
++				this._controls.update();
++			}
++		}));
++		this._register(this._raw.onRender(() => this._controls.layout()));
++		this._register(this._raw.onData(() => this._hide()));
++		if (this._raw.textarea) {
++			this._register(dom.addDisposableListener(this._raw.textarea, 'blur', () => this._hide()));
++		}
++		this._controls.update();
++	}
++
++	private _selectHeld(): void {
++		const { cols } = this._raw;
++		const selection = this._getSelection();
++		if (selection) {
++			const start = (selection.startLineNumber - 1) * cols + selection.startColumn - 1;
++			const end = (selection.endLineNumber - 1) * cols + selection.endColumn - 1;
++			if (this._held >= start && this._held < end) {
++				return;
++			}
++		}
++
++		const buffer = this._raw.buffer.active;
++		const heldRow = Math.floor(this._held / cols);
++		let first = heldRow;
++		while (first > 0 && buffer.getLine(first)?.isWrapped) {
++			first--;
++		}
++		let last = heldRow;
++		while (buffer.getLine(last + 1)?.isWrapped) {
++			last++;
++		}
++		const word = findWord(offset => {
++			const row = Math.floor(offset / cols);
++			const cell = row >= first && row <= last ? buffer.getLine(row)?.getCell(offset % cols) : undefined;
++			// The second half of a wide character is empty, it belongs to the first half
++			return cell?.getWidth() === 0 ? '\ufeff' : cell?.getChars();
++		}, this._held, this._raw.options.wordSeparator ?? ' ');
++		if (word) {
++			this._raw.select(word.start % cols, Math.floor(word.start / cols), word.end - word.start);
++		} else {
++			this._raw.clearSelection();
++		}
++	}
++
++	/** The cell at a point, which may be outside of the screen. */
++	private _getCell(clientX: number, clientY: number, roundColumn: (column: number) => number): { column: number; row: number } {
++		const { left, top, width, height } = this._screen.getBoundingClientRect();
++		const { cols, rows } = this._raw;
++		return {
++			column: clamp(roundColumn((clientX - left) / (width / cols)), 0, cols),
++			row: clamp(Math.floor((clientY - top) / (height / rows)), 0, rows - 1) + this._raw.buffer.active.viewportY,
++		};
++	}
++
++	/** Positions are cells, counted from one. */
++	private _getSelection(): Selection | undefined {
++		const range = this._raw.getSelectionPosition();
++		return range && new Selection(range.start.y + 1, range.start.x + 1, range.end.y + 1, range.end.x + 1);
++	}
++
++	//#region ITouchSelectionHost
++
++	isEmpty(): boolean {
++		return !this._raw.hasSelection();
++	}
++
++	isVisible(): boolean {
++		const top = this._raw.buffer.active.viewportY;
++		const bottom = top + this._raw.rows - 1;
++		const selection = this._getSelection();
++		const heldRow = Math.floor(this._held / this._raw.cols);
++		return selection ? selection.startLineNumber - 1 <= bottom && selection.endLineNumber - 1 >= top : heldRow >= top && heldRow <= bottom;
++	}
++
++	getEnd(handle: TouchSelectionHandle): { top: number; left: number; height: number } | undefined {
++		const { cols, rows } = this._raw;
++		const position = (handle === 'start' ? this._getSelection()?.getStartPosition() : this._getSelection()?.getEndPosition())
++			?? new Position(Math.floor(this._held / cols) + 1, this._held % cols + 1);
++		const row = position.lineNumber - 1 - this._raw.buffer.active.viewportY;
++		if (row < 0 || row >= rows) {
++			return undefined;
++		}
++		const screen = this._screen.getBoundingClientRect();
++		const element = this._raw.element!.getBoundingClientRect();
++		const height = screen.height / rows;
++		return {
++			top: screen.top - element.top + row * height,
++			left: screen.left - element.left + (position.column - 1) * screen.width / cols,
++			height,
++		};
++	}
++
++	getButtons(): ITouchSelectionButton[] {
++		const buttons: ITouchSelectionButton[] = [];
++		if (!this.isEmpty()) {
++			buttons.push({
++				label: localize('terminalTouch.copy', "Copy"),
++				run: () => {
++					// In Safari the clipboard service can only write once it got this event as well, see its workaround
++					const xterm = this._instance.xterm;
++					setTimeout(() => xterm?.copySelection());
++					this._hide();
++				}
++			});
++		}
++		if (!this._raw.options.disableStdin) {
++			buttons.push({
++				label: localize('terminalTouch.paste', "Paste"),
++				run: () => {
++					this._hide();
++					// Browsers only allow reading the clipboard directly inside of the event, so this does not go through the
++					// command service, which may have to wait for extensions.
++					const command = CommandsRegistry.getCommand(TerminalCommandId.Paste);
++					if (command) {
++						this._instantiationService.invokeFunction(command.handler);
++					}
++				}
++			});
++		}
++		buttons.push({
++			label: localize('terminalTouch.selectAll', "Select All"),
++			run: () => this._raw.selectAll()
++		});
++		return buttons;
++	}
++
++	focus(): void {
++		this._raw.focus();
++	}
++
++	moveEnd(handle: TouchSelectionHandle, clientX: number, clientY: number): TouchSelectionHandle {
++		const selection = this._getSelection();
++		if (!selection) {
++			return handle;
++		}
++		const { column, row } = this._getCell(clientX, clientY, Math.round);
++		const moved = moveHandle(selection, handle, new Position(row + 1, column + 1));
++		const { startLineNumber, startColumn, endLineNumber, endColumn } = moved.selection;
++		this._raw.select(startColumn - 1, startLineNumber - 1, (endLineNumber - startLineNumber) * this._raw.cols + endColumn - startColumn);
++		return moved.handle;
++	}
++
++	scrollLines(lines: number): void {
++		const total = this._scrollRemainder + lines;
++		const whole = Math.trunc(total);
++		this._scrollRemainder = total - whole;
++		if (whole) {
++			this._raw.scrollLines(whole);
++		}
++	}
++
++	//#endregion
++}
++
++registerTerminalContribution(TerminalTouchContribution.ID, TerminalTouchContribution);
+Index: code-server/lib/vscode/src/vs/workbench/contrib/terminalContrib/touch/browser/terminalWord.ts
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/contrib/terminalContrib/touch/browser/terminalWord.ts
+@@ -0,0 +1,27 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++/**
++ * Find the word around an offset.
++ * @param getChars The characters at an offset, or nothing if there is no text there.
++ */
++export function findWord(getChars: (offset: number) => string | undefined, offset: number, separators: string): { start: number; end: number } | undefined {
++	const isWord = (offset: number) => {
++		const chars = getChars(offset);
++		return !!chars && !separators.includes(chars);
++	};
++	if (!isWord(offset)) {
++		return undefined;
++	}
++	let start = offset;
++	while (isWord(start - 1)) {
++		start--;
++	}
++	let end = offset + 1;
++	while (isWord(end)) {
++		end++;
++	}
++	return { start, end };
++}
+Index: code-server/lib/vscode/src/vs/workbench/contrib/terminalContrib/touch/test/browser/terminalWord.test.ts
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/contrib/terminalContrib/touch/test/browser/terminalWord.test.ts
+@@ -0,0 +1,34 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { strictEqual } from 'assert';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
++import { findWord } from '../../browser/terminalWord.js';
++
++suite('Terminal touch word', () => {
++	ensureNoDisposablesAreLeakedInTestSuite();
++
++	function wordAt(text: string, offset: number): string | undefined {
++		const word = findWord(offset => text[offset], offset, ' ()\'"');
++		return word && text.substring(word.start, word.end);
++	}
++
++	test('finds the word around a character', () => {
++		strictEqual(wordAt('cat src/main.ts (done)', 7), 'src/main.ts');
++		strictEqual(wordAt('cat src/main.ts (done)', 4), 'src/main.ts');
++		strictEqual(wordAt('cat src/main.ts (done)', 14), 'src/main.ts');
++		strictEqual(wordAt('cat src/main.ts (done)', 17), 'done');
++	});
++
++	test('finds the word at the start and the end', () => {
++		strictEqual(wordAt('one two', 0), 'one');
++		strictEqual(wordAt('one two', 6), 'two');
++	});
++
++	test('finds nothing on a separator or outside of the text', () => {
++		strictEqual(wordAt('one two', 3), undefined);
++		strictEqual(wordAt('one two', 9), undefined);
++	});
++});
+Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow.ts
++++ code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow.ts
+@@ -14,7 +14,7 @@ import { ScrollType } from '../../../../
+ import { CopyAction, CutAction, PasteAction } from '../../../../editor/contrib/clipboard/browser/clipboard.js';
+ import { SnippetController2 } from '../../../../editor/contrib/snippet/browser/snippetController2.js';
+ import { localize } from '../../../../nls.js';
+-import { ICommandService } from '../../../../platform/commands/common/commands.js';
++import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
+ import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+ import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+ import { buttonBackground, buttonForeground, contrastBorder, editorWidgetBackground, editorWidgetForeground, widgetBorder } from '../../../../platform/theme/common/colorRegistry.js';
+@@ -23,6 +23,7 @@ import { isTouchEnabled, TOUCH_ENABLED_S
+ import { IWorkbenchContribution } from '../../../common/contributions.js';
+ import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
+ import { ITerminalService } from '../../terminal/browser/terminal.js';
++import { TerminalCommandId } from '../../terminal/common/terminal.js';
+ import { dispatchKey, isSoftKeyboardVisible } from './syntheticKey.js';
+ 
+ const ROW_HEIGHT = 44;
+@@ -49,7 +50,6 @@ export class TouchKeyRow extends Themabl
+ 		@IWorkbenchLayoutService private readonly _layoutService: IWorkbenchLayoutService,
+ 		@ICodeEditorService private readonly _codeEditorService: ICodeEditorService,
+ 		@ITerminalService private readonly _terminalService: ITerminalService,
+-		@ICommandService private readonly _commandService: ICommandService,
+ 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+ 	) {
+ 		super(themeService);
+@@ -200,16 +200,18 @@ export class TouchKeyRow extends Themabl
+ 		}
+ 	}
+ 
+-	/** Browsers handle these keys themselves, but only when they are real. */
++	/**
++	 * Browsers handle these keys themselves, but only when they are real.  Copying in the terminal is a normal keybinding.
++	 */
+ 	private _runClipboardKey(key: string, shift: boolean): boolean {
+ 		if (this._isInTerminal()) {
+-			const command = new Map([
+-				['c', 'workbench.action.terminal.copySelection'],
+-				['v', 'workbench.action.terminal.paste'],
+-				['a', 'workbench.action.terminal.selectAll'],
+-			]).get(key);
++			const command = CommandsRegistry.getCommand(new Map<string, string>([
++				['v', TerminalCommandId.Paste],
++				['a', TerminalCommandId.SelectAll],
++			]).get(key) ?? '');
+ 			if (command) {
+-				this._commandService.executeCommand(command);
++				// Not through the command service, which may wait for extensions, after which the clipboard is not allowed
++				this._instantiationService.invokeFunction(command.handler);
+ 			}
+ 			return !!command;
+ 		}
+Index: code-server/lib/vscode/src/vs/workbench/contrib/terminalContrib/touch/browser/terminalTouch.css
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/contrib/terminalContrib/touch/browser/terminalTouch.css
+@@ -0,0 +1,9 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++/* Above the widgets of the terminal, which cover all of it. */
++.monaco-workbench .xterm .touch-selection {
++	z-index: 40;
++}

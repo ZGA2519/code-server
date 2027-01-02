@@ -2,21 +2,12 @@ import { Page } from "@playwright/test"
 import { promises as fs } from "fs"
 import * as path from "path"
 import { describe, expect } from "../baseFixture"
-import { openTerminal, openTestFile, test, updateSettings } from "../models/touch"
+import { openTerminal, openTestFile, setKeyboard, test, updateSettings } from "../models/touch"
 
 const row = ".touch-key-row"
 const key = (page: Page, name: string) => page.locator(row).getByRole("button", { name, exact: true })
 const lines = (page: Page) => page.locator(".editor-instance .view-lines")
 const position = (page: Page) => page.locator("#status\\.editor\\.selection")
-
-/** Pretend that the on-screen keyboard covers the bottom of the page; only the visual viewport shrinks for it. */
-async function setKeyboard(page: Page, height: number): Promise<void> {
-  await page.evaluate((height) => {
-    const viewport = window.visualViewport!
-    Object.defineProperty(viewport, "height", { configurable: true, get: () => window.innerHeight - height })
-    viewport.dispatchEvent(new Event("resize"))
-  }, height)
-}
 
 describe("touch key row", ["--disable-workspace-trust"], {}, () => {
   test("should show above the keyboard and keep the cursor in view", async ({ codeServerPage }) => {

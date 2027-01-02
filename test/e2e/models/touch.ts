@@ -114,3 +114,12 @@ export async function openTerminal(codeServerPage: CodeServerPage): Promise<void
   await page.locator(".terminal-wrapper.active .xterm-screen").tap()
   await page.locator("textarea.xterm-helper-textarea:focus").waitFor()
 }
+
+/** Pretend that the on-screen keyboard covers the bottom of the page; only the visual viewport shrinks for it. */
+export async function setKeyboard(page: Page, height: number): Promise<void> {
+  await page.evaluate((height) => {
+    const viewport = window.visualViewport!
+    Object.defineProperty(viewport, "height", { configurable: true, get: () => window.innerHeight - height })
+    viewport.dispatchEvent(new Event("resize"))
+  }, height)
+}

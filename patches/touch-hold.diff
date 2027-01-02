@@ -190,7 +190,19 @@ Index: code-server/lib/vscode/src/vs/base/browser/touch.ts
  
  			} else if (activeTouchCount === 1) {
  				const finalX = data.rollingPageX.at(-1)!;
-@@ -353,6 +413,14 @@ export class Gesture extends Disposable
+@@ -302,6 +362,11 @@ export class Gesture extends Disposable
+ 			for (const [_, target] of targets) {
+ 				target.dispatchEvent(event);
+ 				this.dispatched = true;
++
++				// Only one thing should open a menu, for example the terminal and not also the panel around it
++				if (Gesture.holdWhilePressed && event.type === EventType.Contextmenu && event.defaultPrevented) {
++					break;
++				}
+ 			}
+ 		}
+ 	}
+@@ -353,6 +418,14 @@ export class Gesture extends Disposable
  			}
  
  			const data = this.activeTouches[touch.identifier];
@@ -209,7 +221,7 @@ Index: code-server/lib/vscode/src/vs/base/test/browser/touch.test.ts
 ===================================================================
 --- /dev/null
 +++ code-server/lib/vscode/src/vs/base/test/browser/touch.test.ts
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,144 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -290,6 +302,23 @@ Index: code-server/lib/vscode/src/vs/base/test/browser/touch.test.ts
 +		clock.tick(1);
 +		assert.deepStrictEqual(events, ['menu 20,30']);
 +		clock.tick(1000);
++		lift(1);
++		assert.deepStrictEqual(events, ['menu 20,30']);
++	});
++
++	test('does not reach outer targets once handled', () => {
++		const outer = mainWindow.document.body;
++		store.add(Gesture.addTarget(outer));
++		store.add(addDisposableListener(outer, EventType.Contextmenu, () => events.push('outer menu')));
++		press({ id: 1, x: 20, y: 30 });
++		clock.tick(500);
++		lift(1);
++		assert.deepStrictEqual(events, ['menu 20,30', 'outer menu']);
++
++		events = [];
++		store.add(addDisposableListener(target, EventType.Contextmenu, (e: GestureEvent) => e.preventDefault()));
++		press({ id: 1, x: 20, y: 30 });
++		clock.tick(500);
 +		lift(1);
 +		assert.deepStrictEqual(events, ['menu 20,30']);
 +	});
