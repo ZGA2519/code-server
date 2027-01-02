@@ -1,0 +1,38 @@
+name: Touch on
+on: push
+permissions:
+  contents: read
+  actions: read
+jobs:
+  e2e:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version-file: .node-version
+      - run: SKIP_SUBMODULE_DEPS=1 pnpm install --frozen-lockfile
+      - run: ./test/node_modules/.bin/playwright install --with-deps chromium
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linux-x64-package
+          run-id: 53257621769
+          github-token: ${{ github.token }}
+      - run: tar -xzf package.tar.gz
+      - name: Turn touch on
+        run: |
+          f=release/lib/vscode/out/vs/code/browser/workbench/workbench.js
+          n=$(perl -0ne 'print scalar(() = /enum:\["auto","on","off"\],enumDescriptions:\[[^\]]*\],default:"auto"/g)' $f)
+          echo "found $n"; test "$n" = 1
+          perl -0pi -e 's/(enum:\["auto","on","off"\],enumDescriptions:\[[^\]]*\],default:)"auto"/$1"on"/' $f
+          printf 'import base from "./playwright.config"\nexport default { ...base, maxFailures: 0, use: { ...base.use, viewport: { width: 1280, height: 1600 } } }\n' > test/tall.config.ts
+          version=$(jq -er .version release/package.json)
+          jq --arg v "$version" '.version = $v' package.json > p.json && mv p.json package.json
+      - run: CODE_SERVER_TEST_ENTRY=$PWD/release ./node_modules/.bin/playwright test -c tall.config.ts --project Chromium --shard=${{ matrix.shard }}/2
+        working-directory: test
