@@ -28,9 +28,14 @@ jobs:
       - name: Turn touch on
         run: |
           f=release/lib/vscode/out/vs/code/browser/workbench/workbench.js
-          n=$(perl -0ne 'print scalar(() = /enum:\["auto","on","off"\],enumDescriptions:\[[^\]]*\],default:"auto"/g)' $f)
-          echo "found $n"; test "$n" = 1
-          perl -0pi -e 's/(enum:\["auto","on","off"\],enumDescriptions:\[[^\]]*\],default:)"auto"/$1"on"/' $f
+          cat > on.pl <<'P'
+          undef $/; $_ = <STDIN>;
+          my $key = '"workbench.touch.enabled"';
+          if (/([\w\$]+)="workbench\.touch\.enabled"/) { $key .= '|\[' . quotemeta($1) . '\]'; }
+          my $n = s/((?:$key):\{type:"string",enum:\["auto","on","off"\],.{0,300}?default:)"auto"/$1"on"/g;
+          print STDERR "changed $n\n"; exit 1 unless $n == 1; print;
+          P
+          perl on.pl < $f > w.js && mv w.js $f
           printf 'import base from "./playwright.config"\nexport default { ...base, maxFailures: 0, use: { ...base.use, viewport: { width: 1280, height: 1600 } } }\n' > test/tall.config.ts
           version=$(jq -er .version release/package.json)
           jq --arg v "$version" '.version = $v' package.json > p.json && mv p.json package.json
