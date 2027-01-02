@@ -62,3 +62,14 @@ for (const modernUI of [true, false]) {
     })
   })
 }
+
+describe("touch menu, touch off", ["--disable-workspace-trust"], {}, () => {
+  test("should open the application menu like upstream", async ({ codeServerPage }) => {
+    const { page } = codeServerPage
+    await updateSettings(codeServerPage, { "workbench.touch.enabled": "off" })
+    await page.getByRole("menuitem", { name: "Application Menu" }).tap()
+    const menu = page.locator(".menubar-menu-items-holder").first()
+    await menu.waitFor()
+    await expect(menu).not.toHaveAttribute("popover")
+  })
+})

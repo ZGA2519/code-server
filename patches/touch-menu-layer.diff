@@ -45,14 +45,28 @@ Index: code-server/lib/vscode/src/vs/base/browser/ui/menu/menubar.ts
  import * as strings from '../../../common/strings.js';
  import './menubar.css';
  import * as nls from '../../../../nls.js';
-@@ -1036,6 +1036,16 @@ export class MenuBar extends Disposable
+@@ -56,6 +56,13 @@ enum MenubarState {
+ 
+ export class MenuBar extends Disposable {
+ 
++	private static useTopLayer = true;
++
++	/** Whether iPads show open menus in the top layer. */
++	static setUseTopLayer(value: boolean): void {
++		MenuBar.useTopLayer = value;
++	}
++
+ 	static readonly OVERFLOW_INDEX: number = -1;
+ 
+ 	private menus: MenuBarMenuWithElements[];
+@@ -1036,6 +1043,16 @@ export class MenuBar extends Disposable
  		const containerBoundingRect = this.container.getBoundingClientRect();
  
  		customMenu.buttonElement.appendChild(menuHolder);
 +		// Show the menu in the top layer, so that no ancestor can clip or cover it. It stays in place in the DOM for focus
 +		// handling and styles, and keeps its fixed position where popovers are not supported. Only iPads need this, and
 +		// elements do not match `:focus-within` for something focused inside of a popover.
-+		if (isIOS && typeof menuHolder.showPopover === 'function' && menuHolder.isConnected) {
++		if (isIOS && MenuBar.useTopLayer && typeof menuHolder.showPopover === 'function' && menuHolder.isConnected) {
 +			menuHolder.setAttribute('popover', 'manual');
 +			// Popovers are centered by default. This must not depend on the style sheet, since the position is measured below.
 +			menuHolder.style.inset = 'auto';

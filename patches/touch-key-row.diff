@@ -193,7 +193,7 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow
 ===================================================================
 --- /dev/null
 +++ code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow.ts
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,274 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -238,6 +238,7 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow
 +	private readonly _sticky = new Set<StickyKey>();
 +	private _visible = false;
 +	private _dispatching = false;
++	private _composing = false;
 +
 +	constructor(
 +		@IThemeService themeService: IThemeService,
@@ -282,6 +283,10 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow
 +
 +		this._register(dom.addDisposableListener(mainWindow, 'keydown', (e: KeyboardEvent) => this._onKeyDown(e), true));
 +		this._register(dom.addDisposableListener(mainWindow, 'focusin', () => this._clearSticky(), true));
++		// Focusing a frame, such as a webview, only blurs the window
++		this._register(dom.addDisposableListener(mainWindow, 'blur', () => this._clearSticky()));
++		this._register(dom.addDisposableListener(mainWindow, 'compositionstart', () => this._composing = true, true));
++		this._register(dom.addDisposableListener(mainWindow, 'compositionend', () => this._composing = false, true));
 +
 +		if (mainWindow.visualViewport) {
 +			this._register(dom.addDisposableListener(mainWindow.visualViewport, 'resize', () => this._update()));
@@ -306,6 +311,7 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow
 +		const key = dom.append(this._row, dom.$('.touch-key-row-key', { role: 'button', 'aria-label': label }, text));
 +		this._register(dom.addDisposableListener(key, 'click', e => {
 +			dom.EventHelper.stop(e, true);
++			this._commitComposition();
 +			run();
 +		}));
 +		return key;
@@ -333,6 +339,16 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchKeyRow
 +	private _focused(): HTMLElement | undefined {
 +		const element = dom.getActiveElement();
 +		return dom.isHTMLElement(element) ? element : undefined;
++	}
++
++	/** Otherwise the input method would go on to replace text at the wrong place. */
++	private _commitComposition(): void {
++		if (this._composing) {
++			const element = this._focused();
++			element?.blur();
++			element?.focus({ preventScroll: true });
++			this._composing = false;
++		}
 +	}
 +
 +	private _isInTerminal(): boolean {

@@ -137,6 +137,38 @@ describe("touch key row", ["--disable-workspace-trust"], {}, () => {
     await expect(ctrl).toHaveAttribute("aria-pressed", "false")
   })
 
+  test("should clear a sticky key when the focus moves into a frame", async ({ codeServerPage }) => {
+    const { page } = codeServerPage
+    await openTestFile(codeServerPage, "a.txt", "one")
+    await setKeyboard(page, 400)
+    await key(page, "Ctrl").tap()
+    await expect(key(page, "Ctrl")).toHaveAttribute("aria-pressed", "true")
+    await page.evaluate(() => {
+      const frame = document.createElement("iframe")
+      document.body.appendChild(frame)
+      frame.contentWindow!.focus()
+    })
+    await expect(key(page, "Ctrl")).toHaveAttribute("aria-pressed", "false")
+  })
+
+  test("should not replace text when used while composing", async ({ codeServerPage, browserName }) => {
+    test.skip(browserName !== "chromium", "only Chromium can compose text in a test")
+    const { page } = codeServerPage
+    // Safari does not have this API.
+    await updateSettings(codeServerPage, { "editor.editContext": false })
+    await openTestFile(codeServerPage, "a.txt", "")
+    await setKeyboard(page, 400)
+    const session = await page.context().newCDPSession(page)
+    const compose = (text: string) =>
+      session.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length })
+    await compose("に")
+    await expect(lines(page)).toContainText("に")
+    await key(page, "/").tap()
+    await expect(lines(page)).toContainText("に/")
+    await compose("ほ")
+    await expect(lines(page)).toContainText("に/ほ")
+  })
+
   test("should interrupt a command in the terminal with Ctrl", async ({ codeServerPage }) => {
     const { page } = codeServerPage
     await openTerminal(codeServerPage)

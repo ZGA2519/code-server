@@ -91,7 +91,30 @@ Index: code-server/lib/vscode/src/vs/base/browser/touch.ts
  
  		super.dispose();
  	}
-@@ -168,7 +188,9 @@ export class Gesture extends Disposable
+@@ -157,9 +177,22 @@ export class Gesture extends Disposable
+ 			this.handle = null;
+ 		}
+ 
++		// The end of a touch does not get here when its target was removed from the document in the meantime
++		const ids = new Set(Array.from(e.touches, touch => touch.identifier));
++		for (const id of Object.keys(this.activeTouches)) {
++			if (!ids.has(Number(id))) {
++				delete this.activeTouches[Number(id)];
++			}
++		}
++		const newIds = new Set(Array.from(e.changedTouches, touch => touch.identifier));
++
+ 		for (let i = 0, len = e.targetTouches.length; i < len; i++) {
+ 			const touch = e.targetTouches.item(i);
+ 
++			if (this.activeTouches[touch.identifier]?.held && !newIds.has(touch.identifier)) {
++				continue; // Another finger landed after the context menu fired
++			}
++
+ 			this.activeTouches[touch.identifier] = {
+ 				id: touch.identifier,
+ 				initialTarget: touch.target,
+@@ -168,7 +201,9 @@ export class Gesture extends Disposable
  				initialPageY: touch.pageY,
  				rollingTimestamps: [timestamp],
  				rollingPageX: [touch.pageX],
@@ -102,7 +125,7 @@ Index: code-server/lib/vscode/src/vs/base/browser/touch.ts
  			};
  
  			const evt = this.newGestureEvent(EventType.Start, touch.target);
-@@ -177,6 +199,12 @@ export class Gesture extends Disposable
+@@ -177,6 +212,12 @@ export class Gesture extends Disposable
  			this.dispatchEvent(evt);
  		}
  
@@ -115,7 +138,7 @@ Index: code-server/lib/vscode/src/vs/base/browser/touch.ts
  		if (this.dispatched) {
  			e.preventDefault();
  			e.stopPropagation();
-@@ -184,10 +212,36 @@ export class Gesture extends Disposable
+@@ -184,10 +225,36 @@ export class Gesture extends Disposable
  		}
  	}
  
@@ -152,7 +175,7 @@ Index: code-server/lib/vscode/src/vs/base/browser/touch.ts
  
  		for (let i = 0, len = e.changedTouches.length; i < len; i++) {
  
-@@ -199,9 +253,12 @@ export class Gesture extends Disposable
+@@ -199,9 +266,12 @@ export class Gesture extends Disposable
  			}
  
  			const data = this.activeTouches[touch.identifier],
@@ -167,7 +190,7 @@ Index: code-server/lib/vscode/src/vs/base/browser/touch.ts
  				&& Math.abs(data.initialPageX - data.rollingPageX.at(-1)!) < 30
  				&& Math.abs(data.initialPageY - data.rollingPageY.at(-1)!) < 30) {
  
-@@ -210,14 +267,17 @@ export class Gesture extends Disposable
+@@ -210,14 +280,17 @@ export class Gesture extends Disposable
  				evt.pageY = data.rollingPageY.at(-1)!;
  				this.dispatchEvent(evt);
  
@@ -190,7 +213,7 @@ Index: code-server/lib/vscode/src/vs/base/browser/touch.ts
  
  			} else if (activeTouchCount === 1) {
  				const finalX = data.rollingPageX.at(-1)!;
-@@ -302,6 +362,11 @@ export class Gesture extends Disposable
+@@ -302,6 +375,11 @@ export class Gesture extends Disposable
  			for (const [_, target] of targets) {
  				target.dispatchEvent(event);
  				this.dispatched = true;
@@ -202,7 +225,7 @@ Index: code-server/lib/vscode/src/vs/base/browser/touch.ts
  			}
  		}
  	}
-@@ -353,6 +418,14 @@ export class Gesture extends Disposable
+@@ -353,6 +431,14 @@ export class Gesture extends Disposable
  			}
  
  			const data = this.activeTouches[touch.identifier];
@@ -221,7 +244,7 @@ Index: code-server/lib/vscode/src/vs/base/test/browser/touch.test.ts
 ===================================================================
 --- /dev/null
 +++ code-server/lib/vscode/src/vs/base/test/browser/touch.test.ts
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,168 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -321,6 +344,30 @@ Index: code-server/lib/vscode/src/vs/base/test/browser/touch.test.ts
 +		clock.tick(500);
 +		lift(1);
 +		assert.deepStrictEqual(events, ['menu 20,30']);
++	});
++
++	test('works again after the target of an earlier touch was removed', () => {
++		const removed = target.appendChild($('span'));
++		const outer = target;
++		target = removed;
++		press({ id: 1, x: 20, y: 30 });
++		clock.tick(500);
++		removed.remove();
++		lift(1); // Does not reach the document
++		target = outer;
++		press({ id: 2, x: 40, y: 50 });
++		clock.tick(500);
++		assert.deepStrictEqual(events, ['menu 20,30', 'menu 40,50']);
++		lift(2);
++	});
++
++	test('a second finger after the menu does not turn lifting into a tap', () => {
++		press({ id: 1, x: 20, y: 30 });
++		clock.tick(500);
++		press({ id: 2, x: 60, y: 30 });
++		lift(1);
++		assert.deepStrictEqual(events, ['menu 20,30']);
++		lift(2);
 +	});
 +
 +	test('a short press is still a tap', () => {

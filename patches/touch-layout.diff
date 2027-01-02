@@ -261,12 +261,13 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contr
 ===================================================================
 --- code-server.orig/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contribution.ts
 +++ code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contribution.ts
-@@ -3,16 +3,22 @@
+@@ -3,16 +3,23 @@
   *  Licensed under the MIT License. See License.txt in the project root for license information.
   *--------------------------------------------------------------------------------------------*/
  
 +import './touchTargets.css';
  import { Gesture } from '../../../../base/browser/touch.js';
++import { MenuBar } from '../../../../base/browser/ui/menu/menubar.js';
 +import { scheduleAtNextAnimationFrame } from '../../../../base/browser/dom.js';
 +import { mainWindow } from '../../../../base/browser/window.js';
  import { Event } from '../../../../base/common/event.js';
@@ -285,7 +286,7 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contr
  import { TouchKeyRow } from './touchKeyRow.js';
  
  Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
-@@ -27,7 +33,7 @@ Registry.as<IConfigurationRegistry>(Conf
+@@ -27,7 +34,7 @@ Registry.as<IConfigurationRegistry>(Conf
  				localize('workbench.touch.enabled.off', "Never show touch controls."),
  			],
  			default: 'auto',
@@ -294,7 +295,7 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contr
  		}
  	}
  });
-@@ -38,14 +44,31 @@ class TouchContribution extends Disposab
+@@ -38,14 +45,35 @@ class TouchContribution extends Disposab
  
  	constructor(
  		@IConfigurationService configurationService: IConfigurationService,
@@ -319,7 +320,12 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contr
 +		}
 +
  		const onDidChange = Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(TOUCH_ENABLED_SETTING), this._store);
- 		this._register(Event.runAndSubscribe(onDidChange, () => Gesture.setHoldWhilePressed(isTouchEnabled(configurationService))));
+-		this._register(Event.runAndSubscribe(onDidChange, () => Gesture.setHoldWhilePressed(isTouchEnabled(configurationService))));
++		this._register(Event.runAndSubscribe(onDidChange, () => {
++			const enabled = isTouchEnabled(configurationService);
++			Gesture.setHoldWhilePressed(enabled);
++			MenuBar.setUseTopLayer(enabled);
++		}));
  		this._register(toDisposable(() => Gesture.setHoldWhilePressed(false)));
  	}
  }

@@ -73,6 +73,24 @@ describe("touch selection", ["--disable-workspace-trust"], {}, () => {
   test.describe("gestures", () => {
     test.skip(({ browserName }) => browserName !== "chromium", "only Chromium can hold and drag")
 
+    test("should be able to hold more than once", async ({ codeServerPage }) => {
+      const { page } = codeServerPage
+      await openTestFile(codeServerPage, "a.txt", text)
+      const touch = new Touch(page)
+      for (const [column, length] of [
+        [8, 4],
+        [2, 5],
+        [14, 5],
+      ]) {
+        const point = await charPoint(page, 1, column)
+        await touch.hold(point.x, point.y)
+        await touch.up()
+        await expect(status(page)).toContainText(`(${length} selected)`)
+        await page.keyboard.press("ArrowRight")
+        await expect(page.locator(bar)).toBeHidden()
+      }
+    })
+
     test("should select the held word and extend it with a handle", async ({ codeServerPage }) => {
       const { page } = codeServerPage
       await openTestFile(codeServerPage, "a.txt", text)

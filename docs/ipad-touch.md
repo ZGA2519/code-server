@@ -36,7 +36,11 @@ same.
 - The list of open editors in the explorer, and lists that are not trees, keep
   their small rows.
 - While a key such as Ctrl is held by the key row, a hardware key that the row
-  does not know, such as F1, does nothing.
+  does not know, such as F1, does nothing. The same goes for letters that are
+  not Latin, so switch to a Latin keyboard first.
+- The arrows of the key row only move the cursor in editors and terminals.
+- The close button of a tab in the background works once the tab is selected.
+- Editors that were moved to a separate window have no key row.
 
 ## Checking on a real iPad
 
@@ -45,7 +49,8 @@ everything. Check these on the device, in Safari and from the Home Screen:
 
 1. The application menu (☰) is above the side bar and not cut off.
 2. Holding a file in the explorer opens the menu, and lifting the finger does
-   not choose anything.
+   not choose anything. Hold several times in a row, also in the editor, in the
+   explorer again, and on a tab.
 3. Holding a word in the editor selects it, without also showing the selection
    or the magnifier of Safari.
 4. Copy in the editor and paste in another app, then the other way around. Do

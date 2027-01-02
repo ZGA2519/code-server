@@ -28,6 +28,7 @@ export interface Point {
  */
 export class Touch {
   private session: Promise<CDPSession> | undefined
+  private firstId = 0
 
   constructor(private readonly page: Page) {}
 
@@ -38,7 +39,7 @@ export class Touch {
     const session = await this.session
     await session.send("Input.dispatchTouchEvent", {
       type,
-      touchPoints: points.map((point, id) => ({ ...point, id })),
+      touchPoints: points.map((point, id) => ({ ...point, id: this.firstId + id })),
     })
   }
 
@@ -54,6 +55,8 @@ export class Touch {
   /** Lift all fingers. */
   async up(): Promise<void> {
     await this.send("touchEnd", [])
+    // Like on an iPad, where every touch has a new identifier.
+    this.firstId += 10
   }
 
   async tap(x: number, y: number): Promise<void> {
