@@ -36,13 +36,23 @@ Index: code-server/lib/vscode/src/vs/base/browser/ui/menu/menubar.ts
 ===================================================================
 --- code-server.orig/lib/vscode/src/vs/base/browser/ui/menu/menubar.ts
 +++ code-server/lib/vscode/src/vs/base/browser/ui/menu/menubar.ts
-@@ -1036,6 +1036,15 @@ export class MenuBar extends Disposable
+@@ -18,7 +18,7 @@ import { Emitter, Event } from '../../..
+ import { KeyCode, KeyMod, ScanCode, ScanCodeUtils } from '../../../common/keyCodes.js';
+ import { ResolvedKeybinding } from '../../../common/keybindings.js';
+ import { Disposable, DisposableStore, dispose, IDisposable } from '../../../common/lifecycle.js';
+-import { isMacintosh } from '../../../common/platform.js';
++import { isIOS, isMacintosh } from '../../../common/platform.js';
+ import * as strings from '../../../common/strings.js';
+ import './menubar.css';
+ import * as nls from '../../../../nls.js';
+@@ -1036,6 +1036,16 @@ export class MenuBar extends Disposable
  		const containerBoundingRect = this.container.getBoundingClientRect();
  
  		customMenu.buttonElement.appendChild(menuHolder);
 +		// Show the menu in the top layer, so that no ancestor can clip or cover it. It stays in place in the DOM for focus
-+		// handling and styles, and keeps its fixed position where popovers are not supported.
-+		if (typeof menuHolder.showPopover === 'function' && menuHolder.isConnected) {
++		// handling and styles, and keeps its fixed position where popovers are not supported. Only iPads need this, and
++		// elements do not match `:focus-within` for something focused inside of a popover.
++		if (isIOS && typeof menuHolder.showPopover === 'function' && menuHolder.isConnected) {
 +			menuHolder.setAttribute('popover', 'manual');
 +			// Popovers are centered by default. This must not depend on the style sheet, since the position is measured below.
 +			menuHolder.style.inset = 'auto';

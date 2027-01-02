@@ -93,6 +93,8 @@ export async function openTestFile(codeServerPage: CodeServerPage, name: string,
   await page.keyboard.press("Enter")
   await page.locator(".tab", { hasText: name }).waitFor()
   await page.locator(".monaco-editor .view-line").first().waitFor()
+  // Otherwise the first keys a test types can get lost.
+  await page.locator(".editor-instance .monaco-editor.focused").waitFor()
 }
 
 /** Write user settings, then reload so the workbench starts with them. */

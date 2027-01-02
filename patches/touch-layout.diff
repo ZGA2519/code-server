@@ -1,0 +1,385 @@
+Make controls large enough for a finger
+
+Rows, tabs, menus and some buttons are as small as 20 pixels, which is hard to hit
+with a finger.  They are now at least 44 pixels, which is what Apple recommends.
+Only rows of the standard height are enlarged, others have their own layout.
+
+Safari can also leave a white gap next to the workbench, for example while the
+keyboard closes, so give the page the color of the workbench.
+
+This is part of `workbench.touch.enabled`.  Reload the window after changing it.
+
+To test, open code-server on an iPad and close an editor with its close button, pick
+files in the explorer, and open a menu.
+
+Index: code-server/lib/vscode/src/vs/base/browser/touch.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/base/browser/touch.ts
++++ code-server/lib/vscode/src/vs/base/browser/touch.ts
+@@ -81,6 +81,10 @@ export class Gesture extends Disposable
+ 	private static readonly HOLD_WHILE_PRESSED_TOLERANCE = 10; // px
+ 	private static holdWhilePressed = false;
+ 
++	/** The smallest size of something that can be comfortably hit with a finger. */
++	static readonly TARGET_SIZE = 44; // px
++	private static _largeTargets = false;
++
+ 	private dispatched = false;
+ 	private readonly targets = new LinkedList<HTMLElement>();
+ 	private readonly ignoreTargets = new LinkedList<HTMLElement>();
+@@ -142,6 +146,18 @@ export class Gesture extends Disposable
+ 	}
+ 
+ 	/**
++	 * Whether controls should be at least {@link TARGET_SIZE} large. Controls only read this when they are
++	 * created, so it has to be set before the user interface is.
++	 */
++	public static get largeTargets(): boolean {
++		return Gesture._largeTargets;
++	}
++
++	public static setLargeTargets(enabled: boolean): void {
++		Gesture._largeTargets = enabled;
++	}
++
++	/**
+ 	 * Whether the device is able to represent touch events.
+ 	 */
+ 	@memoize
+Index: code-server/lib/vscode/src/vs/base/browser/ui/menu/menu.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/base/browser/ui/menu/menu.ts
++++ code-server/lib/vscode/src/vs/base/browser/ui/menu/menu.ts
+@@ -223,6 +223,7 @@ export class Menu extends ActionBar {
+ 		container.setAttribute('role', 'presentation');
+ 		const menuElement = document.createElement('div');
+ 		menuElement.classList.add('monaco-menu');
++		menuElement.classList.toggle('large-targets', Gesture.largeTargets);
+ 		menuElement.setAttribute('role', 'presentation');
+ 
+ 		super(menuElement, {
+@@ -1901,6 +1902,10 @@ ${formatRule(Codicon.menuSubmenu)}
+ 	margin: 0 var(--vscode-spacing-size40, 4px);
+ }
+ 
++.monaco-menu.large-targets .monaco-action-bar.vertical .action-menu-item {
++	height: ${Gesture.TARGET_SIZE}px;
++}
++
+ .monaco-menu .monaco-action-bar.vertical .action-label:not(.separator),
+ .monaco-menu .monaco-action-bar.vertical .keybinding {
+ 	font-size: inherit;
+Index: code-server/lib/vscode/src/vs/base/browser/ui/tree/abstractTree.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/base/browser/ui/tree/abstractTree.ts
++++ code-server/lib/vscode/src/vs/base/browser/ui/tree/abstractTree.ts
+@@ -3,6 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
++import { Gesture } from '../../touch.js';
+ import { IDragAndDropData } from '../../dnd.js';
+ import { $, append, clearNode, h, hasParentWithClass, isActiveElement, isKeyboardEvent, addDisposableListener, isEditableElement } from '../../dom.js';
+ import { createStyleSheet } from '../../domStylesheets.js';
+@@ -246,6 +247,25 @@ export class ComposedTreeDelegate<T, N e
+ 	}
+ }
+ 
++/**
++ * Makes rows of the standard height large enough for a finger. Rows with any other height have their own
++ * layout so those are left alone.
++ */
++class TouchTreeDelegate<T, N extends { element: T }> extends ComposedTreeDelegate<T, N> {
++
++	private static readonly STANDARD_HEIGHT = 22;
++
++	private readonly largeTargets = Gesture.largeTargets;
++
++	override getHeight(element: N): number {
++		return this.isEnlarged(element) ? Gesture.TARGET_SIZE : super.getHeight(element);
++	}
++
++	isEnlarged(element: N): boolean {
++		return this.largeTargets && super.getHeight(element) === TouchTreeDelegate.STANDARD_HEIGHT && !this.hasDynamicHeight(element);
++	}
++}
++
+ interface ITreeListTemplateData<T> {
+ 	readonly container: HTMLElement;
+ 	readonly indent: HTMLElement;
+@@ -323,6 +343,8 @@ interface ITreeRendererOptions<T> {
+ 
+ interface ITreeRendererConstructionOptions<T> extends ITreeRendererOptions<T> {
+ 	readonly identityProvider?: IIdentityProvider<T>;
++	/** Whether the row is higher than what the renderer expects. */
++	readonly isEnlarged?: (node: ITreeNode<T, unknown>) => boolean;
+ }
+ 
+ interface Collection<T> {
+@@ -365,6 +387,7 @@ export class TreeRenderer<T, TFilterData
+ 	private activeIndentNodeIds = new Set<string>();
+ 	private indentGuidesDisposable: IDisposable = Disposable.None;
+ 	private readonly identityProvider: IIdentityProvider<T> | undefined;
++	private readonly isEnlarged: ((node: ITreeNode<T, unknown>) => boolean) | undefined;
+ 
+ 	private readonly disposables = new DisposableStore();
+ 
+@@ -378,6 +401,7 @@ export class TreeRenderer<T, TFilterData
+ 	) {
+ 		this.templateId = renderer.templateId;
+ 		this.identityProvider = options.identityProvider;
++		this.isEnlarged = options.isEnlarged;
+ 		this.updateOptions(options);
+ 
+ 		Event.map(onDidChangeCollapseState, e => e.node)(this.onDidChangeNodeTwistieState, this, this.disposables);
+@@ -453,6 +477,7 @@ export class TreeRenderer<T, TFilterData
+ 		this.renderedNodes.set(node, templateData);
+ 		this.renderedElements.set(node.element, node);
+ 		this.renderTreeElement(node, templateData);
++		templateData.container.classList.toggle('enlarged', !!this.isEnlarged?.(node));
+ 		this.renderer.renderElement(node, index, templateData.templateData, { ...details, indent: templateData.indentSize });
+ 	}
+ 
+@@ -2832,7 +2857,7 @@ export abstract class AbstractTree<T, TF
+ 	protected view: TreeNodeList<T, TFilterData, TRef>;
+ 	private renderers: TreeRenderer<T, TFilterData, TRef, unknown>[];
+ 	protected model: ITreeModel<T, TFilterData, TRef>;
+-	private treeDelegate: ComposedTreeDelegate<T, ITreeNode<T, TFilterData>>;
++	private treeDelegate: TouchTreeDelegate<T, ITreeNode<T, TFilterData>>;
+ 	private focus: Trait<T>;
+ 	private selection: Trait<T>;
+ 	private anchor: Trait<T>;
+@@ -2917,11 +2942,12 @@ export abstract class AbstractTree<T, TF
+ 		}
+ 
+ 		this.model = this.createModel(_user, _options);
+-		this.treeDelegate = new ComposedTreeDelegate<T, ITreeNode<T, TFilterData>>(delegate);
++		const treeDelegate = this.treeDelegate = new TouchTreeDelegate<T, ITreeNode<T, TFilterData>>(delegate);
++		const rendererOptions = { ..._options, isEnlarged: (node: ITreeNode<T, unknown>) => treeDelegate.isEnlarged(node as ITreeNode<T, TFilterData>) };
+ 
+ 		const activeNodes = this.disposables.add(new EventCollection(this.onDidChangeActiveNodesRelay.event));
+ 		const renderedIndentGuides = new SetMap<ITreeNode<T, TFilterData>, HTMLDivElement>();
+-		this.renderers = renderers.map(r => new TreeRenderer<T, TFilterData, TRef, unknown>(r, this.model, this.onDidChangeCollapseStateRelay.event, activeNodes, renderedIndentGuides, _options));
++		this.renderers = renderers.map(r => new TreeRenderer<T, TFilterData, TRef, unknown>(r, this.model, this.onDidChangeCollapseStateRelay.event, activeNodes, renderedIndentGuides, rendererOptions));
+ 		for (const r of this.renderers) {
+ 			this.disposables.add(r);
+ 		}
+Index: code-server/lib/vscode/src/vs/base/browser/ui/tree/media/tree.css
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/base/browser/ui/tree/media/tree.css
++++ code-server/lib/vscode/src/vs/base/browser/ui/tree/media/tree.css
+@@ -164,3 +164,9 @@
+ .monaco-list .monaco-scrollable-element .monaco-tree-sticky-container[tabindex="0"]:focus{
+ 	outline: none;
+ }
++
++/* Keep the contents of rows that were made larger for fingers in the middle. */
++.monaco-list-row.enlarged > .monaco-tl-row > .monaco-tl-contents {
++	box-sizing: border-box;
++	padding-block: 11px;
++}
+Index: code-server/lib/vscode/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
++++ code-server/lib/vscode/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
+@@ -26,7 +26,7 @@ import { IAction, Separator, SubmenuActi
+ import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
+ import { KeyCode } from '../../../../base/common/keyCodes.js';
+ import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
+-import { GestureEvent } from '../../../../base/browser/touch.js';
++import { Gesture, GestureEvent } from '../../../../base/browser/touch.js';
+ import { IPaneCompositePart } from '../paneCompositePart.js';
+ import { IPaneCompositeBarOptions, PaneCompositeBar } from '../paneCompositeBar.js';
+ import { GlobalCompositeBar } from '../globalCompositeBar.js';
+@@ -106,6 +106,14 @@ export class ActivitybarPart extends Par
+ 
+ 	/** The intrinsic activity bar width (excludes any floating gutter). */
+ 	private get baseWidth(): number {
++		return Math.max(this.minimumTargetSize, this.upstreamBaseWidth);
++	}
++
++	private get minimumTargetSize(): number {
++		return Gesture.largeTargets ? Gesture.TARGET_SIZE : 0;
++	}
++
++	private get upstreamBaseWidth(): number {
+ 		if (this.layoutService.isFloatingPanelsEnabled()) {
+ 			if (this._isCompact) {
+ 				return ActivitybarPart.FLOATING_COMPACT_ACTIVITYBAR_WIDTH;
+@@ -117,6 +125,10 @@ export class ActivitybarPart extends Par
+ 
+ 	/** The action (item) height that drives visible item sizing. */
+ 	private get actionHeight(): number {
++		return Math.max(this.minimumTargetSize, this.upstreamActionHeight);
++	}
++
++	private get upstreamActionHeight(): number {
+ 		if (this._isCompact) {
+ 			return ActivitybarPart.COMPACT_ACTION_HEIGHT;
+ 		}
+Index: code-server/lib/vscode/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
++++ code-server/lib/vscode/src/vs/workbench/browser/parts/editor/editorTabsControl.ts
+@@ -8,6 +8,7 @@ import { localize } from '../../../../nl
+ import { DataTransfers } from '../../../../base/browser/dnd.js';
+ import { $, Dimension, getWindow, isKeyboardEvent, isMouseEvent, setVisibility } from '../../../../base/browser/dom.js';
+ import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
++import { Gesture } from '../../../../base/browser/touch.js';
+ import { ActionsOrientation, IActionViewItem, prepareActions } from '../../../../base/browser/ui/actionbar/actionbar.js';
+ import { IAction, ActionRunner } from '../../../../base/common/actions.js';
+ import { ResolvedKeybinding } from '../../../../base/common/keybindings.js';
+@@ -118,6 +119,9 @@ export abstract class EditorTabsControl
+ 		connectedCompact: 24 as const,
+ 	};
+ 
++	/** How much higher modern UI tabs are with large targets, must match touchTargets.css. */
++	private static readonly LARGE_MODERN_UI_TAB_GROWTH = 13;
++
+ 	/**
+ 	 * The height of a row of modern UI editor tabs, `compact` or not: what lines up with the tabs of an editor part, such as
+ 	 * a title row beside them.
+@@ -668,11 +672,17 @@ export abstract class EditorTabsControl
+ 		// hosts using modern UI tabs opt into the same aligned height.
+ 		const usesModernMultiTabHeight = this.parent.classList.contains('tabs') && this.parent.closest('.modern-ui-tabs');
+ 		if (usesModernMultiTabHeight || this.useModernUITabs) {
++			if (usesModernMultiTabHeight && Gesture.largeTargets) {
++				return EditorTabsControl.getModernUITabRowHeight(false) + EditorTabsControl.LARGE_MODERN_UI_TAB_GROWTH;
++			}
+ 			if (usesModernMultiTabHeight && this.parent.closest(CONNECTED_EDITOR_TABS_SELECTOR)) {
+ 				return (isCompact ? EditorTabsControl.EDITOR_TAB_HEIGHT.connectedCompact : EditorTabsControl.EDITOR_TAB_HEIGHT.connected) + 1;
+ 			}
+ 			return EditorTabsControl.getModernUITabRowHeight(isCompact);
+ 		}
++		if (Gesture.largeTargets) {
++			return Gesture.TARGET_SIZE;
++		}
+ 		return isCompact ? EditorTabsControl.EDITOR_TAB_HEIGHT.compact : EditorTabsControl.EDITOR_TAB_HEIGHT.normal;
+ 	}
+ 
+Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contribution.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contribution.ts
++++ code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touch.contribution.ts
+@@ -3,16 +3,22 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
++import './touchTargets.css';
+ import { Gesture } from '../../../../base/browser/touch.js';
++import { scheduleAtNextAnimationFrame } from '../../../../base/browser/dom.js';
++import { mainWindow } from '../../../../base/browser/window.js';
+ import { Event } from '../../../../base/common/event.js';
+-import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
++import { Disposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+ import { localize } from '../../../../nls.js';
+ import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+ import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
++import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
+ import { Registry } from '../../../../platform/registry/common/platform.js';
++import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+ import { isTouchEnabled, TOUCH_ENABLED_SETTING } from '../../../../platform/touch/browser/touch.js';
+ import { workbenchConfigurationNodeBase } from '../../../common/configuration.js';
+ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
++import { ILifecycleService, LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
+ import { TouchKeyRow } from './touchKeyRow.js';
+ 
+ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
+@@ -27,7 +33,7 @@ Registry.as<IConfigurationRegistry>(Conf
+ 				localize('workbench.touch.enabled.off', "Never show touch controls."),
+ 			],
+ 			default: 'auto',
+-			description: localize('workbench.touch.enabled', "Controls whether the workbench shows controls for using it with fingers. A mouse, trackpad, or pen works the same either way.")
++			description: localize('workbench.touch.enabled', "Controls whether the workbench shows controls for using it with fingers. A mouse, trackpad, or pen works the same either way. Reload the window after changing this to update the size of controls.")
+ 		}
+ 	}
+ });
+@@ -38,14 +44,31 @@ class TouchContribution extends Disposab
+ 
+ 	constructor(
+ 		@IConfigurationService configurationService: IConfigurationService,
++		@ILayoutService layoutService: ILayoutService,
++		@ILifecycleService lifecycleService: ILifecycleService,
++		@IThemeService themeService: IThemeService,
+ 	) {
+ 		super();
+ 
++		if (isTouchEnabled(configurationService)) {
++			Gesture.setLargeTargets(true);
++			layoutService.mainContainer.classList.add('touch-enabled');
++
++			// Safari can leave a gap next to the workbench, for example while the keyboard closes. Copy the color that is
++			// shown since not every layout uses the same one.
++			const update = this._register(new MutableDisposable());
++			const updateBackground = () => update.value = scheduleAtNextAnimationFrame(mainWindow, () => {
++				mainWindow.document.body.style.backgroundColor = mainWindow.getComputedStyle(layoutService.mainContainer).backgroundColor;
++			});
++			lifecycleService.when(LifecyclePhase.Restored).then(updateBackground);
++			this._register(themeService.onDidColorThemeChange(updateBackground));
++		}
++
+ 		const onDidChange = Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(TOUCH_ENABLED_SETTING), this._store);
+ 		this._register(Event.runAndSubscribe(onDidChange, () => Gesture.setHoldWhilePressed(isTouchEnabled(configurationService))));
+ 		this._register(toDisposable(() => Gesture.setHoldWhilePressed(false)));
+ 	}
+ }
+ 
+-registerWorkbenchContribution2(TouchContribution.ID, TouchContribution, WorkbenchPhase.BlockRestore);
++registerWorkbenchContribution2(TouchContribution.ID, TouchContribution, WorkbenchPhase.BlockStartup);
+ registerWorkbenchContribution2(TouchKeyRow.ID, TouchKeyRow, WorkbenchPhase.AfterRestored);
+Index: code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchTargets.css
+===================================================================
+--- /dev/null
++++ code-server/lib/vscode/src/vs/workbench/contrib/touch/browser/touchTargets.css
+@@ -0,0 +1,51 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++/* Editor tabs. The height of modern tabs is this plus their padding. */
++.touch-enabled.modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs,
++.touch-enabled.modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs.compact-height {
++	--editor-group-tab-height: 37px !important;
++}
++
++.touch-enabled.modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tab {
++	--modern-ui-tab-action-padding: 48px !important;
++	--modern-ui-tab-action-fit-padding: 48px !important;
++}
++
++/* The button to close an editor. */
++.touch-enabled.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tab:not(.sticky-compact) > .tab-actions,
++.touch-enabled.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tab:not(.sticky-compact) > .tab-actions > .monaco-action-bar {
++	width: 44px;
++}
++
++.touch-enabled.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tab:not(.sticky-compact) > .tab-actions {
++	inset-block: 0;
++	margin-block: 0;
++	border-width: 0;
++}
++
++.touch-enabled.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tab:not(.sticky-compact) > .tab-actions .action-label.codicon {
++	display: flex;
++	align-items: center;
++	justify-content: center;
++	box-sizing: border-box;
++	width: 44px;
++	height: 44px;
++	padding: 0;
++}
++
++/* An invisible button is too easy to hit by accident now that it is this large. */
++.touch-enabled.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs .tabs-container > .tab:not(.active):not(.dirty):not(.sticky):not(:hover) > .tab-actions {
++	pointer-events: none;
++}
++
++/* Modern tabs inset the button by an amount that grows with the height of the tab. */
++.touch-enabled.modern-ui-tabs.monaco-workbench .part.editor .title.tabs .tabs-container > .tab:not(.sticky-compact):not(.tab-actions-left) > .tab-actions {
++	right: 0 !important;
++}
++
++.touch-enabled.modern-ui-tabs.monaco-workbench .part.editor .title.tabs .tabs-container > .tab:not(.sticky-compact).tab-actions-left > .tab-actions {
++	left: 0 !important;
++}
