@@ -2,7 +2,8 @@
 
 This fork adds controls for using VS Code on an iPad without a keyboard or
 trackpad. A mouse, trackpad, hardware keyboard or Apple Pencil works as it does
-in code-server.
+in code-server. See [Installing on a server for an iPad](./ipad-install.md) to
+set it up.
 
 ## Gestures
 

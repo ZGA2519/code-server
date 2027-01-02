@@ -9,6 +9,7 @@ on:
       - ipad-touch
     paths-ignore:
       - "docs/**"
+      - "deploy/**"
   workflow_dispatch:
 
 concurrency:

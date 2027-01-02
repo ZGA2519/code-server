@@ -1,0 +1,44 @@
+# Runs the editor behind Caddy, which takes care of HTTPS.  Run ./setup.sh first.
+name: code-ipad
+
+services:
+  editor:
+    image: ghcr.io/zga2519/code-server:${IMAGE_TAG:-ipad}
+    restart: unless-stopped
+    command: ["--config", "/etc/code-server/config.yaml", "--disable-telemetry", "--disable-update-check"]
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - home:/home/coder
+      - ./config:/etc/code-server:ro
+    # No ports here on purpose, the editor can only be reached through Caddy.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      start_interval: 2s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      editor:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:?run ./setup.sh first}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  # Your files, settings, extensions and terminal history.
+  home:
+  # The certificate.
+  caddy-data:
+  caddy-config:

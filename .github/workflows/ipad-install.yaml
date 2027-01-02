@@ -1,0 +1,60 @@
+name: iPad install
+
+# Installs the published image the way docs/ipad-install.md describes.
+
+on:
+  push:
+    paths:
+      - "deploy/**"
+      - ".github/workflows/ipad-install.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - run: shellcheck deploy/*.sh
+      - name: Install
+        run: printf 'localhost\ntest password 1\ntest password 1\n' | sudo deploy/setup.sh
+      - name: Sign in
+        run: |
+          login() { curl -ksS -o /dev/null -w '%{http_code}' -c "$2" --data-urlencode "password=$1" https://localhost/login; }
+          test "$(curl -ksS -o /dev/null -w '%{http_code}' https://localhost/)" = 302
+          test "$(login 'wrong password' wrong.txt)" = 200
+          test "$(login 'test password 1' right.txt)" = 302
+          curl -ksSL -b right.txt https://localhost/ | grep -q vscode-workbench-web-configuration
+          # A WebSocket has to get through Caddy, the editor does not work without one
+          code=$(curl -ksS --http1.1 -m 5 -o /dev/null -w '%{http_code}' -b right.txt -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+            -H 'Origin: https://localhost' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+            'https://localhost/healthz' || true)
+          test "$code" = 101
+      - name: Only Caddy is reachable, and the password is not stored
+        run: |
+          test "$(sudo docker ps --format '{{.Ports}}' | grep -c 8080-)" = 0
+          if curl -sS -m 3 http://localhost:8080/healthz; then exit 1; fi
+          if sudo grep -r 'test password' deploy; then exit 1; fi
+          test "$(sudo stat -c %a deploy/config/config.yaml)" = 600
+      - name: Backup and restore
+        working-directory: deploy
+        run: |
+          in_editor() { sudo docker compose exec -T editor "$@"; }
+          in_editor sh -c 'echo before > ~/file.txt'
+          sudo ./backup.sh
+          in_editor sh -c 'echo after > ~/file.txt && touch ~/extra.txt'
+          echo yes | sudo ./restore.sh "$(sudo sh -c 'ls backups/*.tar.gz')"
+          test "$(in_editor cat /home/coder/file.txt)" = before
+          if in_editor test -e /home/coder/extra.txt; then exit 1; fi
+          in_editor sh -c 'touch ~/writable && mkdir -p ~/.config/test'
+      - name: Files survive an update
+        working-directory: deploy
+        run: |
+          sudo docker compose down
+          sudo docker compose up --detach --wait
+          test "$(sudo docker compose exec -T editor cat /home/coder/file.txt)" = before
+      - if: failure()
+        run: sudo docker compose --project-directory deploy logs
